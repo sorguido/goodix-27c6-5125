@@ -3,6 +3,7 @@
  */
 #include "../goodix_chicago.h"
 #include "../goodix_fpimage_device.h"
+#include <math.h>
 #include <string.h>
 #ifdef GOODIX_CHICAGO_STORAGE_TEST
 #include "file_storage.h"
@@ -69,6 +70,59 @@ static void test_serialization (void)
   g_assert_true (goodix_chicago_bind_preflight (c, otp, 64, 3, &error));
   g_assert_false (goodix_chicago_validate_bound_print (c, restored, &error));
   g_clear_error (&error);
+  goodix_chicago_free (c);
+}
+static void fill_synthetic_ridge_frame (guint16 raw[GOODIX_CHICAGO_PIXELS], double dx, double dy)
+{
+  for (guint y = 0; y < 64u; y++)
+    for (guint x = 0; x < 80u; x++)
+      {
+        double rx = (double) x + dx - 38.0;
+        double ry = ((double) y + dy - 30.0) * 1.15;
+        double r = sqrt (rx * rx + ry * ry);
+        double theta = atan2 (ry, rx);
+        double phase = 0.85 * r + 0.4 * sin (2.0 * theta) + 0.15 * rx;
+        double val = 1550.0 + 380.0 * sin (phase);
+        if (val < 200.0) val = 200.0;
+        if (val > 2350.0) val = 2350.0;
+        raw[y * 80u + x] = (guint16) val;
+      }
+}
+static void test_enroll_fresh_preprocess_no_temporal_drift (void)
+{
+  GoodixChicago *c = goodix_chicago_new ();
+  guint8 otp[64];
+  guint16 background[GOODIX_CHICAGO_PIXELS];
+  guint16 raw0[GOODIX_CHICAGO_PIXELS];
+  guint16 raw1[GOODIX_CHICAGO_PIXELS];
+  GoodixChicagoSample s0, s1_enroll, s1_verify;
+  GError *error = NULL;
+  for (guint i = 0; i < 64u; i++) otp[i] = (guint8) (i + 1u);
+  for (guint i = 0; i < GOODIX_CHICAGO_PIXELS; i++) background[i] = 2400u;
+  g_assert_true (goodix_chicago_bind_preflight (c, otp, sizeof otp, 1u, &error));
+  g_assert_true (goodix_chicago_native_background (c, background, G_N_ELEMENTS (background), 80u, 64u, 1u, &error));
+  g_assert_no_error (error);
+  fill_synthetic_ridge_frame (raw0, 0.0, 0.0);
+  fill_synthetic_ridge_frame (raw1, 1.5, 1.0);
+  g_assert_true (goodix_chicago_enroll_start (c, &error));
+  g_assert_true (goodix_chicago_native_preprocess (c, raw0, G_N_ELEMENTS (raw0), 1u, &s0, &error));
+  g_assert_nonnull (s0.probe);
+  g_assert_true (goodix_chicago_native_preprocess (c, raw1, G_N_ELEMENTS (raw1), 1u, &s1_enroll, &error));
+  g_assert_nonnull (s1_enroll.probe);
+  goodix_chicago_enroll_clear (c);
+  g_assert_true (goodix_chicago_native_preprocess (c, raw1, G_N_ELEMENTS (raw1), 1u, &s1_verify, &error));
+  g_assert_nonnull (s1_verify.probe);
+  const GoodixChicagoSubtemplateView *ve = goodix_chicago_runtime_probe_get_view (s1_enroll.probe);
+  const GoodixChicagoSubtemplateView *vv = goodix_chicago_runtime_probe_get_view (s1_verify.probe);
+  g_assert_cmpint (s1_enroll.quality, ==, s1_verify.quality);
+  g_assert_cmpint (s1_enroll.coverage, ==, s1_verify.coverage);
+  g_assert_cmpuint (ve->record_count, ==, vv->record_count);
+  g_assert_cmpuint (ve->record_count, >, 0u);
+  g_assert_cmpmem (ve->records, ve->record_count * sizeof (*ve->records),
+                   vv->records, vv->record_count * sizeof (*vv->records));
+  goodix_chicago_sample_clear (&s0);
+  goodix_chicago_sample_clear (&s1_enroll);
+  goodix_chicago_sample_clear (&s1_verify);
   goodix_chicago_free (c);
 }
 static void test_boundaries (void)
@@ -251,6 +305,7 @@ int main (int argc, char **argv)
 {
   g_test_init (&argc, &argv, NULL);
   g_test_add_func ("/chicago/serialization", test_serialization);
+  g_test_add_func ("/chicago/enroll-fresh-preprocess-no-temporal-drift", test_enroll_fresh_preprocess_no_temporal_drift);
   g_test_add_func ("/chicago/boundaries", test_boundaries);
   g_test_add_func ("/chicago/corruption-legacy", test_corruption);
   g_test_add_func ("/chicago/envelope-negative", test_envelope_negative);
