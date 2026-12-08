@@ -49,6 +49,7 @@ typedef struct
   guint16 last_mismatch_observed_irq;
   guint16 last_mismatch_observed_irq_flags;
   guint retry_count;
+  guint pre_contact_irq80_count;
   guint a0_frame_build_count;
   guint submit_count;
   gboolean failed;

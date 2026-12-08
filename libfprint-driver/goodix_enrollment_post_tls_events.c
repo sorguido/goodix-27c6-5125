@@ -492,6 +492,8 @@ goodix_enrollment_post_tls_events_handle_a0 (
       events->irq80_rearm = rearm;
       events->irq80_rearm_event = GOODIX_ENROLLMENT_EVENT_COMMAND_32;
       events->irq80_count++;
+      if (events->audit->lifecycle.plan.pipeline.protocol.observed_primary_stage_count == 0u)
+        events->audit->pre_contact_irq80_count++;
       g_message ("GOODIX_IRQ80 path=enrollment event=rearm count=%u contacts=%u",
                  events->irq80_count,
                  events->audit->lifecycle.plan.pipeline.protocol.observed_primary_stage_count);

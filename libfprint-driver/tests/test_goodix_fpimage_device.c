@@ -203,6 +203,18 @@ identify_cb (FpDevice *device, GAsyncResult *res, gpointer user_data)
 }
 
 static void
+verify_cb (FpDevice *device, GAsyncResult *res, gpointer user_data)
+{
+  TestFixture *f = user_data;
+  gboolean match = FALSE;
+  g_autoptr(FpPrint) print = NULL;
+
+  f->success = fp_device_verify_finish (device, res, &match, &print,
+                                        &f->error);
+  test_complete (f);
+}
+
+static void
 progress_cb (FpDevice     *device,
              gint          completed_stages,
              FpPrint      *print,
@@ -1283,6 +1295,7 @@ typedef struct
   gboolean fail_claim;
   gboolean fail_release;
   gboolean cancel_after_acquire;
+  gboolean allow_reopen;
   guint in_submit_count;
   guint out_submit_count;
   guint8 validator[32];
@@ -1710,8 +1723,11 @@ production_acquire_seam (
 
   seam->acquire_count++;
   g_string_append_c (seam->events, 'A');
-  g_assert_cmpuint (goodix_test_gusb_get_open_count (), ==,
-                    seam->acquire_count);
+  if (seam->allow_reopen)
+    g_assert_cmpuint (goodix_test_gusb_get_open_count (), ==, 1u);
+  else
+    g_assert_cmpuint (goodix_test_gusb_get_open_count (), ==,
+                      seam->acquire_count);
   memset (audit, 0, sizeof *audit);
   memset (coordinator_audit, 0, sizeof *coordinator_audit);
   coordinator_audit->source = GOODIX_RUNTIME_COORDINATOR_SOURCE_LEGACY;
@@ -2074,6 +2090,288 @@ test_login_prepare_close_pending_rx (void)
 }
 
 static void
+test_same_claim_cancel_verify_then_identify (void)
+{
+  ProductionOpenSeam seam = { 0 };
+  g_autoptr(GCancellable) first_cancellable = g_cancellable_new ();
+  g_autoptr(GCancellable) second_cancellable = g_cancellable_new ();
+  g_autoptr(GPtrArray) gallery = g_ptr_array_new_with_free_func (
+    g_object_unref);
+  g_autoptr(FpPrint) verify_print = NULL;
+  g_autoptr(GError) timeout = NULL;
+  g_autoptr(GError) cancelled = NULL;
+  TestFixture *f = production_fixture_new (&seam);
+  GoodixProductionEnrollmentAudit audit;
+  GoodixFpiUsbBackend *backend;
+  guint64 generation;
+
+  seam.allow_reopen = TRUE;
+  fixture_open (f);
+  backend = goodix_device_context_get_fpi_usb_backend (f->ctx);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, production_graph_submit_seam, &seam);
+
+  verify_print = fp_print_new (FP_DEVICE (f->device));
+  f->done = FALSE;
+  f->completion_count = 0u;
+  fp_device_verify (FP_DEVICE (f->device), verify_print, first_cancellable,
+                    NULL, NULL, NULL, (GAsyncReadyCallback) verify_cb, f);
+  generation = goodix_device_context_get_generation (f->ctx);
+  g_assert_cmpuint (generation, >, 0u);
+  timeout = g_error_new_literal (G_USB_DEVICE_ERROR,
+                                 G_USB_DEVICE_ERROR_TIMED_OUT,
+                                 "synthetic quiet boundary");
+  goodix_device_context_complete_receive (f->ctx, generation, NULL, 0, timeout);
+  g_assert_cmpint (goodix_device_context_get_state (f->ctx), ==,
+                   GOODIX_DEVICE_CONTEXT_STATE_ACTIVE);
+
+  g_cancellable_cancel (first_cancellable);
+  wait_for_context_state (f->ctx, GOODIX_DEVICE_CONTEXT_STATE_DEACTIVATING);
+  cancelled = g_error_new_literal (G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                   "synthetic cancelled transfer");
+  goodix_fpi_usb_backend_complete_out (backend, generation, cancelled);
+  goodix_device_context_complete_receive (f->ctx, generation, NULL, 0,
+                                           cancelled);
+  test_wait (f);
+  g_assert_false (f->success);
+  g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  g_assert_true (goodix_device_context_has_runtime_material (f->ctx));
+  g_assert_cmpuint (seam.material_release_count, ==, 0u);
+
+  g_clear_error (&f->error);
+  f->done = FALSE;
+  f->completion_count = 0u;
+  f->success = FALSE;
+  fp_device_identify (FP_DEVICE (f->device), gallery, second_cancellable,
+                      NULL, NULL, NULL,
+                      (GAsyncReadyCallback) identify_cb, f);
+  g_assert_false (goodix_device_context_get_poisoned (f->ctx));
+  g_assert_cmpstr (seam.events->str, ==, "ACRFAC");
+  generation = goodix_device_context_get_generation (f->ctx);
+  g_assert_cmpuint (generation, >, 0u);
+  g_assert_cmpint (goodix_device_context_get_state (f->ctx), ==,
+                   GOODIX_DEVICE_CONTEXT_STATE_ACTIVATING);
+  goodix_device_context_complete_receive (f->ctx, generation, NULL, 0, timeout);
+  g_assert_cmpint (goodix_device_context_get_state (f->ctx), ==,
+                   GOODIX_DEVICE_CONTEXT_STATE_ACTIVE);
+
+  g_cancellable_cancel (second_cancellable);
+  wait_for_context_state (f->ctx, GOODIX_DEVICE_CONTEXT_STATE_DEACTIVATING);
+  goodix_fpi_usb_backend_complete_out (backend, generation, cancelled);
+  goodix_device_context_complete_receive (f->ctx, generation, NULL, 0,
+                                           cancelled);
+  test_wait (f);
+  g_assert_false (f->success);
+  g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  g_clear_error (&f->error);
+
+  fixture_close (f);
+  goodix_fpimage_device_get_production_enrollment_audit (f->device, &audit);
+  g_assert_cmpstr (seam.events->str, ==, "ACRFACRF");
+  g_assert_true (audit.usb_backend_drained);
+  g_assert_cmpuint (audit.usb_outstanding_count, ==, 0u);
+  g_assert_cmpuint (audit.usb_out_outstanding_count, ==, 0u);
+  test_fixture_free (f);
+  production_seam_clear (&seam);
+}
+
+static void
+test_same_claim_cancel_enroll_reopen_and_sync_error_stays_poisoned (void)
+{
+  ProductionOpenSeam seam = { 0 };
+  g_autoptr(GCancellable) first_cancellable = g_cancellable_new ();
+  g_autoptr(GCancellable) second_cancellable = g_cancellable_new ();
+  g_autoptr(GCancellable) third_cancellable = g_cancellable_new ();
+  g_autoptr(GPtrArray) gallery = g_ptr_array_new_with_free_func (
+    g_object_unref);
+  g_autoptr(FpPrint) template = NULL;
+  g_autoptr(FpPrint) verify_print = NULL;
+  g_autoptr(GError) timeout = NULL;
+  g_autoptr(GError) cancelled = NULL;
+  g_autoptr(GError) transport_error = NULL;
+  TestFixture *f = production_fixture_new (&seam);
+  GoodixFpiUsbBackend *backend;
+  GLogLevelFlags old_fatal;
+  guint claims_before;
+  guint64 generation;
+
+  seam.allow_reopen = TRUE;
+  fixture_open (f);
+  backend = goodix_device_context_get_fpi_usb_backend (f->ctx);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, production_graph_submit_seam, &seam);
+
+  template = fp_print_new (FP_DEVICE (f->device));
+  f->done = FALSE;
+  f->completion_count = 0u;
+  fp_device_enroll (FP_DEVICE (f->device), g_steal_pointer (&template),
+                    first_cancellable, progress_cb, f, NULL,
+                    (GAsyncReadyCallback) enroll_cb, f);
+  generation = goodix_device_context_get_generation (f->ctx);
+  timeout = g_error_new_literal (G_USB_DEVICE_ERROR,
+                                 G_USB_DEVICE_ERROR_TIMED_OUT,
+                                 "synthetic quiet boundary");
+  goodix_device_context_complete_receive (f->ctx, generation, NULL, 0, timeout);
+  g_assert_cmpint (goodix_device_context_get_state (f->ctx), ==,
+                   GOODIX_DEVICE_CONTEXT_STATE_ACTIVE);
+
+  g_cancellable_cancel (first_cancellable);
+  wait_for_context_state (f->ctx, GOODIX_DEVICE_CONTEXT_STATE_DEACTIVATING);
+  cancelled = g_error_new_literal (G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                   "synthetic cancelled transfer");
+  goodix_fpi_usb_backend_complete_out (backend, generation, cancelled);
+  goodix_device_context_complete_receive (f->ctx, generation, NULL, 0,
+                                           cancelled);
+  test_wait (f);
+  g_assert_false (f->success);
+  g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+
+  g_clear_error (&f->error);
+  f->done = FALSE;
+  f->completion_count = 0u;
+  f->success = FALSE;
+  verify_print = fp_print_new (FP_DEVICE (f->device));
+  fp_device_verify (FP_DEVICE (f->device), verify_print, second_cancellable,
+                    NULL, NULL, NULL, (GAsyncReadyCallback) verify_cb, f);
+  g_assert_false (goodix_device_context_get_poisoned (f->ctx));
+  g_assert_cmpstr (seam.events->str, ==, "ACRFAC");
+  generation = goodix_device_context_get_generation (f->ctx);
+  g_assert_cmpuint (generation, >, 0u);
+
+  transport_error = g_error_new_literal (G_IO_ERROR, G_IO_ERROR_FAILED,
+                                         "synthetic sync transport failure");
+  goodix_device_context_complete_receive (f->ctx, generation, NULL, 0,
+                                           transport_error);
+  test_wait (f);
+  g_assert_false (f->success);
+  g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_FAILED);
+  g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+
+  claims_before = seam.claim_count;
+  g_clear_error (&f->error);
+  f->done = FALSE;
+  f->completion_count = 0u;
+  f->success = FALSE;
+  old_fatal = g_log_set_always_fatal (0);
+  fp_device_identify (FP_DEVICE (f->device), gallery, third_cancellable,
+                      NULL, NULL, NULL,
+                      (GAsyncReadyCallback) identify_cb, f);
+  g_log_set_always_fatal (old_fatal);
+  test_wait (f);
+  g_assert_false (f->success);
+  g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_FAILED);
+  g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+  g_assert_cmpuint (seam.claim_count, ==, claims_before);
+  g_assert_cmpuint (goodix_device_context_get_generation (f->ctx), ==, 0u);
+
+  g_clear_error (&f->error);
+  fixture_close (f);
+  test_fixture_free (f);
+  production_seam_clear (&seam);
+}
+
+static void
+test_same_claim_transient_timing_error_reopens_and_bounds (void)
+{
+  ProductionOpenSeam seam = { 0 };
+  g_autoptr(GCancellable) first_cancellable = g_cancellable_new ();
+  g_autoptr(GCancellable) second_cancellable = g_cancellable_new ();
+  g_autoptr(GCancellable) third_cancellable = g_cancellable_new ();
+  g_autoptr(GPtrArray) gallery = g_ptr_array_new_with_free_func (
+    g_object_unref);
+  g_autoptr(GError) timeout = NULL;
+  g_autoptr(GError) cancelled = NULL;
+  g_autoptr(GError) transient = NULL;
+  g_autoptr(GError) fatal = NULL;
+  TestFixture *f = production_fixture_new (&seam);
+  GoodixFpiUsbBackend *backend;
+  guint claims_before;
+  guint64 generation;
+
+  seam.allow_reopen = TRUE;
+  fixture_open (f);
+  backend = goodix_device_context_get_fpi_usb_backend (f->ctx);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, production_graph_submit_seam, &seam);
+
+  f->done = FALSE;
+  f->completion_count = 0u;
+  fp_device_identify (FP_DEVICE (f->device), gallery, first_cancellable,
+                      NULL, NULL, NULL,
+                      (GAsyncReadyCallback) identify_cb, f);
+  generation = goodix_device_context_get_generation (f->ctx);
+  timeout = g_error_new_literal (G_USB_DEVICE_ERROR,
+                                 G_USB_DEVICE_ERROR_TIMED_OUT,
+                                 "synthetic quiet boundary");
+  goodix_device_context_complete_receive (f->ctx, generation, NULL, 0, timeout);
+  g_assert_cmpint (goodix_device_context_get_state (f->ctx), ==,
+                   GOODIX_DEVICE_CONTEXT_STATE_ACTIVE);
+
+  transient = g_error_new_literal (FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
+                                   "Goodix first-contact IRQ0080 limit exceeded");
+  goodix_device_context_test_inject_protocol_failure (f->ctx, transient);
+  wait_for_context_state (f->ctx, GOODIX_DEVICE_CONTEXT_STATE_DEACTIVATING);
+  cancelled = g_error_new_literal (G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                   "synthetic cancelled transfer");
+  goodix_fpi_usb_backend_complete_out (backend, generation, cancelled);
+  goodix_device_context_complete_receive (f->ctx, generation, NULL, 0,
+                                           cancelled);
+  test_wait (f);
+  g_assert_false (f->success);
+  g_assert_nonnull (f->error);
+  g_assert_nonnull (strstr (f->error->message, "IRQ0080 limit exceeded"));
+
+  g_clear_error (&f->error);
+  f->done = FALSE;
+  f->completion_count = 0u;
+  f->success = FALSE;
+  fp_device_identify (FP_DEVICE (f->device), gallery, second_cancellable,
+                      NULL, NULL, NULL,
+                      (GAsyncReadyCallback) identify_cb, f);
+  g_assert_false (goodix_device_context_get_poisoned (f->ctx));
+  g_assert_cmpstr (seam.events->str, ==, "ACRFAC");
+  generation = goodix_device_context_get_generation (f->ctx);
+  g_assert_cmpuint (generation, >, 0u);
+  goodix_device_context_complete_receive (f->ctx, generation, NULL, 0, timeout);
+  g_assert_cmpint (goodix_device_context_get_state (f->ctx), ==,
+                   GOODIX_DEVICE_CONTEXT_STATE_ACTIVE);
+
+  fatal = g_error_new_literal (FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
+                               "E4 live validator differs");
+  goodix_device_context_test_inject_protocol_failure (f->ctx, fatal);
+  wait_for_context_state (f->ctx, GOODIX_DEVICE_CONTEXT_STATE_DEACTIVATING);
+  goodix_fpi_usb_backend_complete_out (backend, generation, cancelled);
+  goodix_device_context_complete_receive (f->ctx, generation, NULL, 0,
+                                           cancelled);
+  test_wait (f);
+  g_assert_false (f->success);
+  g_assert_nonnull (f->error);
+  g_assert_nonnull (strstr (f->error->message, "E4 live validator differs"));
+  g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+
+  claims_before = seam.claim_count;
+  g_clear_error (&f->error);
+  f->done = FALSE;
+  f->completion_count = 0u;
+  f->success = FALSE;
+  fp_device_identify (FP_DEVICE (f->device), gallery, third_cancellable,
+                      NULL, NULL, NULL,
+                      (GAsyncReadyCallback) identify_cb, f);
+  test_wait (f);
+  g_assert_false (f->success);
+  g_assert_nonnull (f->error);
+  g_assert_nonnull (strstr (f->error->message, "E4 live validator differs"));
+  g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+  g_assert_cmpuint (seam.claim_count, ==, claims_before);
+  g_assert_cmpuint (goodix_device_context_get_generation (f->ctx), ==, 0u);
+
+  g_clear_error (&f->error);
+  fixture_close (f);
+  test_fixture_free (f);
+  production_seam_clear (&seam);
+}
+
+static void
 test_d279_09_production_activation_binding (void)
 {
   ProductionOpenSeam seam = { 0 };
@@ -2217,6 +2515,7 @@ test_d279_28_production_enrollment_starts_reviewed_graph (void)
   GoodixFpiUsbBackend *backend;
   guint64 generation;
 
+  seam.allow_reopen = TRUE;
   fixture_open (f);
   backend = goodix_device_context_get_fpi_usb_backend (f->ctx);
   goodix_device_context_set_async_usb_submit_seam (
@@ -4465,6 +4764,12 @@ main (int argc, char **argv)
                    test_d279_08_production_release_failure);
   g_test_add_func ("/goodix-fpimage-device/d279-09-production-activation-binding",
                    test_d279_09_production_activation_binding);
+  g_test_add_func ("/goodix-fpimage-device/same-claim-cancel-verify-then-identify",
+                   test_same_claim_cancel_verify_then_identify);
+  g_test_add_func ("/goodix-fpimage-device/same-claim-cancel-enroll-reopen-and-sync-error",
+                   test_same_claim_cancel_enroll_reopen_and_sync_error_stays_poisoned);
+  g_test_add_func ("/goodix-fpimage-device/same-claim-transient-timing-error-reopens",
+                   test_same_claim_transient_timing_error_reopens_and_bounds);
   g_test_add_func ("/goodix-fpimage-device/d279-09-production-activation-sync-failure",
                    test_d279_09_production_activation_sync_failure);
   g_test_add_func ("/goodix-fpimage-device/d279-28-production-enrollment-graph",
