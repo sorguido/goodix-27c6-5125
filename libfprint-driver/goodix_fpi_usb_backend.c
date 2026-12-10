@@ -58,6 +58,9 @@ maybe_notify_drained (GoodixFpiUsbBackend *backend)
   if (!backend->terminal_fence || !backend_is_drained (backend) ||
       backend->drain_notified)
     return;
+  backend->pre_session_sync_active = FALSE;
+  backend->in_purpose = GOODIX_USB_RECEIVE_NONE;
+  backend->in_timeout_ms = 0;
   backend->drain_notified = TRUE;
   if (backend->drained_callback != NULL)
     backend->drained_callback (backend, backend->drained_data);

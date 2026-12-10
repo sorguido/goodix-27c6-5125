@@ -113,6 +113,8 @@ gboolean goodix_enrollment_post_tls_events_is_complete (
 /* Typed terminal condition; this does not authorize a retry or next contact. */
 gboolean goodix_enrollment_post_tls_events_error_is_unusable_contact (
   const GError *error);
+gboolean goodix_enrollment_post_tls_events_error_is_irq80_limit (
+  const GError *error);
 
 /* Kept separate from the exported production audit layout. Counts refer only
  * to zero-mask transitions, not ordinary enrollment contacts. */
