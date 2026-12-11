@@ -186,6 +186,7 @@ class NetworkUiTests(unittest.TestCase):
         if wait:
             self.wait_for(lambda: not controller.busy and controller.reply is None
                           and controller.remote_state != 'checking')
+        self.wait_for(lambda: window.property('openingGeometrySettled'))
         return controller, window
 
     def item(self, window, text):
@@ -248,20 +249,25 @@ class NetworkUiTests(unittest.TestCase):
         self.assertTrue(controller.busy)
         self.assertIsNone(controller.local_package)
         self.assertFalse(controller.view['remoteAvailable'])
+        self.wait_for(lambda: window.property('openingGeometrySettled'))
+        height = window.height()
         self.wait_for(lambda: not controller.busy)
         self.assert_banner(controller, window)
+        self.assertEqual(window.height(), height)
         self.assertEqual(SyntheticNetwork.calls, [LATEST_API])
         self.assertEqual(controller.view['action'], '')
 
     def test_legacy_upgrade_confirmation_preserves_enrollment_warning(self):
         controller, window = self.client(status(state='legacy', runtime_version=None,
                                                message_code='legacy_upgrade_available', enrollment_required=True))
+        height = window.height()
         upgrade = self.item(window, 'Upgrade to 3.0.0')
         self.assertTrue(upgrade.property('enabled'))
         QMetaObject.invokeMethod(upgrade, 'clicked')
         self.app.processEvents()
         dialog = next(obj for obj in window.findChildren(QObject) if obj.property('title') == 'Upgrade to 3.0.0?')
         self.assertTrue(dialog.property('visible'))
+        self.assertEqual(window.height(), height)
         text = dialog.property('contentItem').property('text')
         self.assertIn('enroll every finger again', text)
         self.assertIn('Historical templates and pairing state are preserved', text)
@@ -372,8 +378,6 @@ class NetworkUiTests(unittest.TestCase):
                 self.assertIn('Check unavailable', controller.view['remoteMessage'])
                 self.assertFalse(self.item(window, 'Download RPM').property('visible'))
                 self.assertTrue(self.item(window, 'Install').property('enabled'))
-                controller.copy_diagnostics()
-                self.assertIn('Release check: unavailable', self.app.clipboard().text())
 
     def test_incompatible_incomplete_and_untrusted_assets(self):
         cases = []
@@ -446,7 +450,7 @@ class NetworkUiTests(unittest.TestCase):
                 self.assertTrue(self.item(window, 'This RPM').property('visible'))
                 self.assertTrue(self.item(window, controller.view['remoteMessage']).property('visible'))
                 labels = [obj.property('text') for obj in window.findChildren(QObject)]
-                for old in ('Local payload', 'Public releases', 'USB reader', 'Not connected'):
+                for old in ('Local payload', 'Public releases', 'USB reader', 'Not connected', 'Copy diagnostics'):
                     self.assertNotIn(old, labels)
                 for label in ('Download RPM', 'Release notes'):
                     self.assertEqual(self.item(window, label).property('visible'), expected == 'available')
@@ -469,6 +473,7 @@ class NetworkUiTests(unittest.TestCase):
                 with self.subTest(action=name, result=result):
                     SyntheticProcess.delay_ms = 0
                     controller, window = self.client(local)
+                    height = window.height()
                     spinner = window.findChild(QObject, 'driverBusyIndicator')
                     self.assertFalse(spinner.property('visible'))
                     self.assertFalse(spinner.property('running'))
@@ -501,9 +506,7 @@ class NetworkUiTests(unittest.TestCase):
                     self.assertTrue(self.item(window, controller.notice).property('visible'))
                     self.assertTrue(self.item(window, 'Verify status').property('enabled'))
                     self.assertEqual(controller.last_result, result)
-                    controller.copy_diagnostics()
-                    self.assertIn('Operation result: ' + result, self.app.clipboard().text())
-                    self.assertIn('"sensor_present": false', self.app.clipboard().text())
+                    self.assertEqual(window.height(), height)
                     self.assertTrue(window.close(), 'Completed operation must allow closing')
 
     def test_status_spinner_and_failed_process_cleanup(self):

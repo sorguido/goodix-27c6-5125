@@ -68,7 +68,7 @@ Open **Goodix Manager**, select **Remove** and restart if requested. This leaves
 
 ## Need help?
 
-If an operation fails, use **Copy diagnostics** in Goodix Manager and [report the problem](https://github.com/sorguido/goodix-27c6-5125/issues). Do not share fingerprint images, templates or pairing secrets.
+If an operation fails, [report the problem](https://github.com/sorguido/goodix-27c6-5125/issues). Do not share fingerprint images, templates or pairing secrets.
 
 If login or normal removal is unavailable, follow the [recovery guide](UNINSTALL.md). Do not change Fedora authentication settings or disable SELinux to work around an error.
 

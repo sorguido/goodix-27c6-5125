@@ -2,15 +2,32 @@
 import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
+import QtQuick.Window
 import org.kde.kirigami as Kirigami
 
 Kirigami.ApplicationWindow {
     id: window
     title: "Goodix Manager"
     width: 840
-    height: 780
     minimumWidth: 520
-    minimumHeight: 560
+    // Usable area of the opening monitor: Screen accounts for panels and
+    // scaling; the gridUnit allowance covers server-side window decorations.
+    readonly property real usableScreenHeight: Screen.desktopAvailableHeight - Kirigami.Units.gridUnit * 2
+    minimumHeight: Math.min(560, usableScreenHeight)
+    // Opening height fits the natural content height (toolbar, margins,
+    // spacings and final notice included). The render loop resolves the layout
+    // before the first frame, so the shown geometry is already final. The
+    // binding is broken once that frame is presented: later state changes never
+    // resize the window and manual resizing is preserved. Overflow stays
+    // reachable through the ScrollablePage automatic vertical scrollbar.
+    height: Math.max(minimumHeight, Math.min(Math.ceil(page.implicitHeight + pageStack.globalToolBar.height), usableScreenHeight))
+    property bool openingGeometrySettled: false
+    onFrameSwapped: {
+        if (!openingGeometrySettled) {
+            openingGeometrySettled = true
+            height = height
+        }
+    }
     property var info: backend.view
     property string requestedAction: ""
     readonly property bool driverOperationActive: info.busy && ["install", "update", "remove"].indexOf(info.operation) !== -1
@@ -229,14 +246,7 @@ Kirigami.ApplicationWindow {
                 Layout.fillWidth: true
                 Controls.Button { implicitHeight: 38; text: "Read Documents"; icon.name: "help-contents"; onClicked: backend.documents() }
                 Controls.Button { implicitHeight: 38; text: "Report a bug"; icon.name: "tools-report-bug"; onClicked: backend.report_bug() }
-                Item { Layout.fillWidth: true }
-                Controls.Button { implicitHeight: 38;
-                    text: "Copy diagnostics"
-                    icon.name: "edit-copy"
-                    onClicked: { backend.copy_diagnostics(); copiedLabel.text = "Diagnostics copied"; copiedTimer.restart() }
-                }
             }
-            Controls.Label { id: copiedLabel; Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; opacity: 0.7 }
             Controls.Label {
                 text: "Installing the Manager package does not activate the driver. Removing the driver keeps this app available. Password login and recovery remain essential."
                 wrapMode: Text.WordWrap
@@ -245,7 +255,6 @@ Kirigami.ApplicationWindow {
             }
         }
     }
-    Timer { id: copiedTimer; interval: 3000; onTriggered: copiedLabel.text = "" }
     Controls.Dialog {
         id: confirmDialog
         anchors.centerIn: parent

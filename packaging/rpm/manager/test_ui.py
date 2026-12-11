@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Render Qt system palettes in-process; no host theme, network or privilege changes."""
 import argparse
+import math
 import os
 from pathlib import Path
 import sys
@@ -12,7 +13,7 @@ from main import Controller, load_interface
 from model import Status
 from PySide6.QtCore import QObject, QMetaObject, QPointF, QRect, QSize, QTimer, qInstallMessageHandler
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication
@@ -94,8 +95,35 @@ def main():
     results = {}
     spinner_frames = {}
     failures = []
+    geometry = {}
+
+    def qml(expression):
+        value = QQmlExpression(engine.rootContext(), window, expression).evaluate()
+        return value[0] if isinstance(value, tuple) else value
 
     def save(name, dark):
+        if 'height' not in geometry:
+            geometry['height'] = window.height()
+            natural = math.ceil(qml('pageStack.currentItem.implicitHeight + pageStack.globalToolBar.height'))
+            usable = qml('usableScreenHeight')
+            assert window.height() == max(min(560, usable), min(natural, usable)), \
+                'Opening height must fit the content within the usable screen area'
+            labels = [value for obj in window.findChildren(QObject)
+                      if isinstance(value := obj.property('text'), str)]
+            assert 'Copy diagnostics' not in labels and 'Diagnostics copied' not in labels
+            assert 'Read Documents' in labels and 'Report a bug' in labels
+        else:
+            assert window.height() == geometry['height'], 'External geometry must stay stable across states'
+        if window.height() == 560:
+            assert qml('pageStack.currentItem.flickable.contentHeight > pageStack.currentItem.flickable.height'), \
+                'Overflow must activate vertical scrolling'
+            qml('pageStack.currentItem.flickable.contentY = pageStack.currentItem.flickable.contentHeight - pageStack.currentItem.flickable.height')
+            final = next(obj for obj in window.findChildren(QObject)
+                         if isinstance(value := obj.property('text'), str)
+                         and value.startswith('Installing the Manager package'))
+            top = final.mapToScene(QPointF(0, 0)).y()
+            assert 0 <= top and top + final.height() <= window.height(), \
+                'Final notice must be reachable by scrolling'
         expected = system_palette(dark)
         for name_in_qml, role in [('surfaceColor', 'Window'), ('cardColor', 'Base'), ('inkColor', 'Text')]:
             assert window.property(name_in_qml) == expected.color(getattr(QPalette.ColorRole, role)), name_in_qml
@@ -167,6 +195,7 @@ def main():
     def compact():
         window.setWidth(520)
         window.setHeight(560)
+        geometry['height'] = 560
 
     def advance():
         try:

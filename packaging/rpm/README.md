@@ -91,7 +91,7 @@ a public update notification; applying its payload still requires local checks.
 The read-only status helper checks installed package files and runtime receipts
 without opening USB or reading pairing/template contents. A narrow PolicyKit
 action permits status to the active local session; each mutation requires
-administrator authorization. Copyable diagnostics contain fixed software status
+administrator authorization. The status view contains fixed software status
 codes and versions, never raw backend output or biometric journal entries.
 There is no telemetry. GitHub receives the normal update HTTP request.
 

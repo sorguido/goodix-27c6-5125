@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QObject, Property, QProcess, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtWidgets import QApplication
@@ -232,11 +232,6 @@ class Controller(QObject):
     def open_release(self, download):
         if self.release and self.local_package and self.public_status()[0] == 'available':
             QDesktopServices.openUrl(QUrl(self.release.asset_url if download else self.release.page_url))
-
-    @Slot()
-    def copy_diagnostics(self):
-        diagnostics = self.status.diagnostic() + '\nOperation result: ' + self.last_result + '\nRelease check: ' + self.public_status()[0]
-        QGuiApplication.clipboard().setText(diagnostics)
 
 
 def load_interface(engine):
