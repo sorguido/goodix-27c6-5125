@@ -133,9 +133,23 @@ I thank **[@grold](https://github.com/grold)** for two distinct contributions:
   discovering, implementing, testing on real hardware and sharing support
   for `GF_ST411SEC_APP_12508` on Goodix USB `27c6:5125`.
 
+I sincerely thank **[@emilio96](https://github.com/emilio96)** and
+**[@leokernel](https://github.com/leokernel)** for their collaborative
+investigation of fingerprint recognition failures, the development
+of corrective implementations and their independent validation
+on real APP12508 hardware:
+
+- [PR #61](https://github.com/sorguido/goodix-27c6-5125/pull/61):
+  aligning enrollment and verification preprocessing by eliminating
+  temporal state divergence between captures.
+- [PR #62](https://github.com/sorguido/goodix-27c6-5125/pull/62):
+  improving the capture lifecycle within the same device claim, error
+  handling, recovery mechanisms and protection against pre-contact
+  baseline disturbances.
+
 ## Development tools
 
-OpenAI AI and Qwen models assisted me with analysis, implementation, testing,
+AI models from OpenAI (GPT) and Alibaba (Qwen) assisted me with analysis, implementation, testing,
 documentation and review. I remain responsible for design decisions,
 hardware qualification and release approval. These tools are not substitutes
 for the cited upstream authors' original work.
