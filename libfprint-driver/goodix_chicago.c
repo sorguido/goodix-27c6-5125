@@ -17,7 +17,6 @@ struct _GoodixChicago {
   gboolean bound, background_valid;
   guint16 background[GOODIX_CHICAGO_PIXELS];
   GBytes *calibration;
-  GoodixChicagoPreprocessor *preprocessor;
   GoodixChicagoEnrollment *enrollment;
   GoodixChicagoRuntimeProbe *deferred;
   GoodixChicagoEngineEnrollmentPolicy policy;
@@ -49,8 +48,6 @@ void goodix_chicago_clear_binding (GoodixChicago *c)
   if (!c) return;
   c->bound = c->background_valid = FALSE;
   c->generation = 0;
-  goodix_chicago_preprocessor_free (c->preprocessor);
-  c->preprocessor = NULL;
   clear_bytes (&c->calibration);
   OPENSSL_cleanse (c->sensor_id, sizeof c->sensor_id);
   OPENSSL_cleanse (c->otp_digest, sizeof c->otp_digest);
@@ -116,8 +113,6 @@ gboolean goodix_chicago_native_background (GoodixChicago *c, const guint16 *back
       invalid (error, "Chicago background changed within one generation");
   c->calibration = goodix_chicago_calibration_generate (background);
   if (!c->calibration) return invalid (error, "Chicago calibration generation failed");
-  c->preprocessor = goodix_chicago_preprocessor_new (c->calibration, background, error);
-  if (!c->preprocessor) { clear_bytes (&c->calibration); return FALSE; }
   memcpy (c->background, background, sizeof c->background);
   c->background_valid = TRUE;
   return TRUE;
@@ -132,13 +127,17 @@ gboolean goodix_chicago_native_preprocess (GoodixChicago *c, const guint16 *raw,
     return invalid (error, "Chicago capture requires current sensor and no-finger background");
   for (gsize i = 0; i < count; i++)
     if (raw[i] > 4095) return invalid (error, "Chicago frame exceeds 12 bits");
-  /* Enrollment retains temporal state. Independent probes get fresh state,
-   * matching upstream CH0: gallery iteration never preprocesses twice. */
-  GoodixChicagoPreprocessor *p = c->enrollment ? c->preprocessor :
+  /* Without a persistent on-disk calibration plane (temporal_sample_count=0,
+   * unity gain 0x2000), retaining temporal preprocessor state during enrollment
+   * bakes early finger ridges into normalized_gain (unsmoothed for count<=3)
+   * and corrupts subtemplates 1..N relative to fresh verification probes.
+   * Use a fresh preprocessor initialized from the session background for both
+   * enrollment and verification so gallery and probe share the same space. */
+  GoodixChicagoPreprocessor *p =
     goodix_chicago_preprocessor_new (c->calibration, c->background, error);
   if (!p) return FALSE;
   sample->probe = goodix_chicago_runtime_prepare_probe (p, raw, &reject, error);
-  if (p != c->preprocessor) goodix_chicago_preprocessor_free (p);
+  goodix_chicago_preprocessor_free (p);
   if (!sample->probe)
     {
       if (error && *error) return FALSE;
