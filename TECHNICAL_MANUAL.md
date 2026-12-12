@@ -59,7 +59,7 @@ does not replace Fedora's authentication stack.
 | --- | --- |
 | USB identity | Goodix `27c6:5125` |
 | Recognized reader applications | `GF_ST411SEC_APP_12509` and `GF_ST411SEC_APP_12508` |
-| Initial live functional scope | One USB `27c6:5125` reader in Fedora KDE VM; current biometric behavior on APP12508 not yet qualified |
+| Initial live functional scope | One USB `27c6:5125` reader running APP12509 in a Fedora KDE VM |
 | Host | Fedora 44 KDE, x86_64 |
 | Accounts | Local accounts |
 | Mandatory access control | SELinux Enforcing |
@@ -70,11 +70,9 @@ Other configurations are **not qualified**. That wording means there is not
 enough evidence to claim support; it does not prove that every other
 configuration is incompatible.
 
-Recognition of APP12508 does not establish the full Fedora qualification for
-that revision. Its contributor hardware evidence and limits are described in
-historical versioned releases, such as `v2.2.1`; the initial live
-check covers only the tested reader, not APP12508 or the full recognized device
-population.
+Contributor observations of ChicagoHS on APP12508 are summarized in
+[Qualification and known limitations](#19-qualification-and-known-limitations).
+They extend the hardware evidence without expanding the Fedora KDE support scope.
 
 ### 1.2 Support boundary
 
@@ -267,9 +265,11 @@ Activation is the boundary that selects the runtime state source, claims USB
 interface 0, and starts receive synchronization and the secure reader
 preparation for an enroll, verify, or identify action.
 
-Closing fences new work, invalidates the active generation, drains host-side
-callbacks, releases the USB interface, and clears context and secret state. This
-is the recovery boundary after a poisoned or uncertain transport epoch.
+The transport epoch covers physical ownership of interface 0 and the associated
+protocol state. It can end while the libfprint device remains open and fprintd
+retains the client's [D-Bus Claim](#121-claim-and-action-lifetime). Device close
+fences new work, invalidates the generation, drains host callbacks, releases
+any remaining interface claim and clears context and secret state.
 
 ### 4.2 Single receive owner
 
@@ -290,10 +290,11 @@ Every activation has a generation. Asynchronous callbacks and results are
 accepted only for the generation that created them. Cancellation invalidates
 that generation and waits for outstanding host callbacks to drain.
 
-Generation checks prevent an old callback from completing a new action, but do
-not prove that the reader cannot still emit old bytes. A bounded quiet-IN
-synchronization therefore precedes every new secure session. If a clean boundary
-cannot be proven, the context is poisoned and must be closed rather than reused.
+Generation checks prevent an old callback from completing a new action. Neither
+host drain nor the bounded quiet-IN interval before each secure session proves
+that the reader cannot still emit old bytes. A poisoned epoch cannot resume.
+Only the explicit recovery paths in section 6 allow the driver to discard it
+and start a fresh epoch without closing the libfprint device.
 
 ## 5. Host pairing state and secure transport
 
@@ -432,44 +433,67 @@ supplied file is treated as the unique identity of a physical reader.
 
 ## 6. Device initialization and secure-session lifecycle
 
-In the supported stock-fprintd path, every biometric activation starts from an
-owned USB interface and a fresh transport epoch. No normal action assumes that
-a prior process left the reader in a useful state. A compiled prepared-login
+In the stock fprintd path, each explicit biometric action starts a fresh
+transport epoch. The driver reacquires runtime material or obtains the
+coordinator's permission to proceed without it to preflight. It claims
+interface 0 and starts a new generation. Quiet-IN synchronization, read-only
+preflight, `A2` re-entry, TLS and FDT preparation must succeed again.
+No prior TLS session or learned FDT state carries over. A compiled prepared-login
 interface is a separate exception discussed in
 [Preparation latency](#122-preparation-latency); no current public consumer
 invokes it.
 
 ```mermaid
 flowchart TD
-    Opened["Open: inert, no USB traffic"] --> Syncing["Activate: load host pairing state, claim USB,<br/>establish quiet receive boundary"]
-    Syncing --> Preflight["Read-only target preflight<br/>and pairing selection"]
-    Preflight --> Bootstrap["Pre-TLS bootstrap and TLS 1.2 PSK"]
-    Bootstrap --> Prepare["FDT readings and baseline preparation"]
-    Prepare --> Armed["Finger detection armed"]
-    Armed --> Image["Finger down and complete image"]
-    Image --> Host["Host extraction or matching<br/>runs independently"]
-    Image --> Release["Action-specific release sequence"]
-    Release --> Kind{"Enrollment action?"}
-    Kind -- Yes --> EnrollGate{"Stage result and enrollment<br/>release sequence ready?"}
-    Host --> EnrollGate
-    EnrollGate -- Retry or intermediate stage --> Armed
-    EnrollGate -- Terminal template stage --> EnrollDone["Enrollment complete"]
-    EnrollDone --> Closing["Fence and close resources"]
-    Kind -- No --> Stop["Verify or identify protocol STOP"]
-    Stop --> Drain["USB backend drained"]
-    Host --> TerminalGate{"Host outcome and<br/>STOP plus drain known?"}
-    Drain --> TerminalGate
-    TerminalGate -- Eligible clean NO_MATCH and explicit next action --> Syncing
-    TerminalGate -- Match or error --> Closing
-    Syncing -. Cancel or error .-> Closing
-    Preflight -. Cancel or error .-> Closing
-    Bootstrap -. Cancel or error .-> Closing
-    Prepare -. Cancel or error .-> Closing
-    Armed -. Cancel or error .-> Closing
-    Image -. Cancel or error .-> Closing
-    Release -. Cancel or error .-> Closing
-    Host -. Processing error .-> Closing
+    Opened["Open: inert, no USB traffic"] -- Explicit action --> Syncing
+    subgraph Action["Activation and capture"]
+        Syncing["Runtime material, USB claim and quiet IN"] --> Preflight["Target preflight and pairing selection"]
+        Preflight --> Bootstrap["A2 re-entry, bootstrap and TLS 1.2 PSK"]
+        Bootstrap --> Prepare["FDT readings and baseline preparation"]
+        Prepare --> Armed["Finger detection armed"]
+        Armed --> Image["Finger down and complete image"]
+        Image -- Enroll --> Stage["Stage decision and enrollment release"]
+        Stage -- Next sample requested --> Armed
+        Image -- Verify or identify --> Result["Host result plus release, STOP and drain"]
+    end
+    Result -- MATCH or NO_MATCH --> CloseCapture["Fence, release USB and close capture epoch"]
+    Stage -- Enrollment complete --> Pending["Fence generation and drain host work"]
+    Action -. Cancellation or failure .-> Recovery{"Clean cancellation or eligible<br/>transient within budget?"}
+    Recovery -- Yes --> Pending
+    Recovery -- No --> Blocked["No reopen until device close"]
+    Pending -- Drain or teardown error --> Blocked
+    Pending -- Next explicit action --> Teardown["Finish epoch teardown and release USB"]
+    Teardown -- Success --> Syncing
+    Teardown -- Failure --> Blocked
+    CloseCapture -- Failure --> Blocked
+    CloseCapture -- Success and next explicit action --> Syncing
 ```
+
+The driver limits transient recovery under the same Claim to four conditions
+during an active production USB action.
+
+- A channel delta exceeds the returned threshold between FDT readings 1–2 or 2–3.
+- The second or third `0x36` / IRQ `0x0100` baseline reading has nonzero
+  touch bits confined to the six known channels.
+- A third IRQ0080 with the expected event format and allowed flags arrives
+  during one wait for the first verify/identify IRQ0002 or an enrollment IRQ0002.
+- The ChicagoHS [pre-contact enrollment guard](#102-original-twelve-stage-enrollment-policy)
+  rejects the first primary image.
+
+The affected action fails. The driver allows up to eight transient reopens
+per open device context between counter resets. The counter increments when
+a later explicit action successfully tears down the failed epoch, before the
+new epoch starts. It resets when the driver records a successful verify or
+identify result (`MATCH` or `NO_MATCH`) or completes enrollment successfully.
+Cancellation alone leaves it unchanged. After eight such reopens without a
+reset, a ninth transient failure blocks further actions until device close.
+This host policy is independent of firmware, the per-wait IRQ0080 limit,
+PAM retries and enrollment stages.
+
+An independent critical failure or a biometric processing error overrides
+recovery eligibility, even during cancellation. Malformed frames, reserved
+flag bits, USB, pairing or TLS errors and failed teardown or re-entry require
+device close. No recovery path resumes the failed action.
 
 ### 6.1 Pre-session receive synchronization
 
@@ -660,6 +684,14 @@ IRQ0002 wait; a valid contact resets the count. Invalid material fails closed.
 This host sequence does not establish firmware acceptance, and the OEM's ACK
 retransmission and invalid-material reset paths are not part of this recovery.
 
+Enrollment also counts IRQ0080 events for which re-arm was successfully
+prepared before the first primary B0 image was observed. This separate
+`pre_contact_irq80_count` survives the per-wait counter reset at IRQ0002.
+These events follow acquisition of the `0x20` / FDT_B0 background. They can
+indicate a pre-contact disturbance but cannot establish finger presence or
+background contamination. The [enrollment guard](#102-original-twelve-stage-enrollment-policy)
+uses this count independently of the first baseline reading's touch mask.
+
 In the ordinary contact path, the IRQ `0x0200` release event must yield a fresh
 valid down-table before reuse.
 Re-arm uses that table and the re-arm timestamp, never a stale table from
@@ -768,30 +800,29 @@ boundary is safe. The zero-mask alternative is described in
 
 ### 7.2 One acquisition per explicit verification attempt
 
-Verify and identify perform one physical capture for each explicit client
-action. The driver does not hide an automatic loop behind one `VerifyStart`.
-A clean `NO_MATCH` may be followed by a new explicit action after full release,
-STOP, drain, pairing-state reacquisition, and a fresh transport epoch.
+Each explicit verify or identify attempt allows one physical acquisition.
+Host matching and device release may finish in either order. On the ordinary
+completion path the driver requires a successful host result (`MATCH` or
+`NO_MATCH`), the complete release tail, protocol STOP and USB drain. It releases
+the interface and closes the transport epoch during deactivation.
 
-A `MATCH` or processing error terminates the current claim's reusable series.
-Errors after the transport becomes uncertain also poison the device context.
-This conservative boundary prevents a stale secure session or queued byte from
-being interpreted as a new authentication attempt.
+Either result permits a later explicit action under the same Claim. Transport
+recovery never requests another image. The client stack and libfprint control
+retry handling. The driver does not loop behind a single `VerifyStart`.
 
 ### 7.3 Cancellation
 
-Cancellation is a host-side terminal fence, not a claim that a specific
-device-side cancel command exists. It:
+Cancellation fences the generation, invalidates pending results, cancels
+host transfers and waits for callbacks and USB work to drain. This applies
+even during activation, including quiet-IN synchronization and TLS setup.
+A clean cancellation of enrollment, verification or identification may allow
+a later explicit action if the context was neither fenced nor poisoned and
+there is no terminal error or independent processing or transport failure.
 
-- invalidates the action generation;
-- stops accepting new completions;
-- cancels host asynchronous transfers;
-- waits for callbacks and backend work to drain; and
-- marks the epoch non-reusable if clean quiescence is not demonstrated.
-
-The next action uses teardown and reacquisition. Cancellation and suspend/resume
-do not establish arbitrary on-device quiescence or recovery from every power-loss
-state; a new action must still pass its receive and secure-session boundaries.
+Cancellation does not require the ordinary verify/identify STOP or issue a
+universal remote reset. The [new epoch](#6-device-initialization-and-secure-session-lifecycle)
+must pass every preparation check. Recovery from arbitrary firmware or
+power-loss states, including across suspend/resume, remains unproven.
 
 ### 7.4 Enrollment zero-mask recovery
 
@@ -885,11 +916,18 @@ second regroup, flip, rotation or empirical normalization is applied. The
 
 The adapter generates calibration with the original ChicagoHS `generate` API
 from the current no-finger background. It validates dimensions, 12-bit values
-and the action generation before accepting images. The background is fixed
-within that generation. Enrollment retains the original preprocessor's temporal
-state; independent matching probes start with fresh state derived from their
-background. A gallery comparison shares one extracted probe across candidates.
-The original engine performs its own enhancement and feature extraction.
+and the action generation before accepting images. The background and derived
+calibration stay fixed within that generation. For each enrollment sample,
+verify capture or identify capture, the adapter initializes a fresh native
+preprocessor from both and releases it after probe preparation. A gallery
+comparison shares that single extracted probe across candidates.
+
+The USB integration starts with unity gain and no persistent calibration
+plane. Retaining temporal gain adaptation across samples can make later
+features depend on earlier images. Starting each sample from the same
+calibration conditions reduces this source of divergence between enrollment
+and matching. The native enhancement, feature extraction, match thresholds
+and twelve-stage enrollment policy are unchanged.
 An 8-bit raster rendering is for libfprint image presentation only, not matching.
 
 No Windows calibration file is required. Software acceptance of FDT_B0 does not
@@ -957,6 +995,19 @@ Stock fprintd uses identify for `any` and duplicate checks. Template deletion is
 stock host database management, not a command sent to the reader.
 
 ### 10.2 Original twelve-stage enrollment policy
+
+When starting enrollment, keep the reader clear for about 2–3 seconds to
+allow background acquisition. This precaution is separate from the Plasma
+Login startup allowance in section 12.2 and imposes no protocol minimum.
+
+On APP12508, [pre-contact IRQ0080 events](#64-fdt-table-derivation-and-arming)
+have been [associated with enrollments that completed but failed to match](https://github.com/sorguido/goodix-27c6-5125/pull/62#issuecomment-7586723873).
+In production USB enrollment, ChicagoHS checks for a nonzero pre-contact
+count when the first primary image reaches the biometric pipeline. If set,
+the driver aborts before preprocessing or admission, with no stage progress
+or new template. It reports a general device error through libfprint. A scan
+retry within the same action would retain the old background. A new enrollment
+requires an explicit request and fresh background acquisition.
 
 The native enrollment algorithm distinguishes accepted stages from retained
 subtemplates and physical contacts. The unchanged policy can retain a contact while reporting a position
@@ -1035,15 +1086,23 @@ eligible when the resulting service still satisfies those checks.
 
 ### 12.1 Claim and action lifetime
 
-One D-Bus client claims a device before beginning an action. The driver can
-perform clean explicit action rollovers inside a claim, notably:
+Stock fprintd manages the client's exclusive D-Bus `Claim`. It can keep the
+libfprint device open across several explicit actions. For example, a clean
+identify `NO_MATCH` during the duplicate check permits enrollment. A `MATCH`
+reports a duplicate and ends that check without authorizing enrollment, but
+does not prevent a later independent action.
 
-- a no-match identify duplicate check followed by enrollment; and
-- a clean no-match followed by another explicit verify/identify request.
+Successful enrollment requires completion of the enrollment protocol, its
+USB binding and the release tail, with no pending terminal completion. The
+active state alone is insufficient. Enrollment has its own release sequence
+without the verify/identify STOP.
 
-Every rollover still performs full release/STOP/drain and establishes fresh
-action resources. A match, processing error, cancellation with uncertain state,
-or transport error ends that reusable series.
+After successful enrollment, clean cancellation or an eligible transient
+failure, the driver finishes teardown on the next explicit request under the
+same Claim. It requires no pending deactivation, a drained backend and inactive
+pre-session synchronization. It then releases any remaining USB claim and
+discards the old session before starting a
+[fresh epoch](#6-device-initialization-and-secure-session-lifecycle).
 
 ### 12.2 Preparation latency
 
@@ -1545,6 +1604,15 @@ threat boundary.
 
 ## 19. Qualification and known limitations
 
+Contributors reported successful ChicagoHS enrollment and matching on two
+distinct APP12508 readers, one on [Fedora GNOME](https://github.com/sorguido/goodix-27c6-5125/pull/61)
+and one on [CachyOS with niri](https://github.com/sorguido/goodix-27c6-5125/pull/61#issuecomment-7588254816).
+Both used per-sample preprocessing and the updated transport lifecycle.
+The [maintainer](https://github.com/sorguido/goodix-27c6-5125/pull/61#issuecomment-7648440741)
+observed no regression with the same combination on APP12509 under Fedora KDE.
+These observations do not isolate the effect of either change or establish
+that all APP12508 recognition failures have the same cause.
+
 | Limitation | Consequence |
 | --- | --- |
 | Two recognized applications; one Fedora-qualified APP12509 reader | APP12508 has contributor hardware evidence, not the full Fedora qualification. No compatibility claim for other Goodix devices, unlisted firmware, distributions, desktops, architectures, or multiple readers |
@@ -1597,8 +1665,8 @@ matching.
   edit Fedora PAM manually, or delete host pairing state or templates as a diagnostic shortcut.
 - Do not run KDE enrollment, `fprintd-enroll`, and verification clients
   concurrently; fprintd intentionally serializes its device claim.
-- After a cancellation or transport error, allow fprintd to close/reopen the
-  device instead of issuing USB resets or replaying commands manually.
+- After a cancellation or transport error, leave recovery to fprintd and the
+  driver. Never issue USB resets or replay commands manually.
 - Use `goodix-uninstall` for intact state and `goodix-force-remove` for a partial
   or damaged project installation.
 - Keep a working password available throughout install and removal; these host
@@ -1655,11 +1723,14 @@ boundaries unless it explicitly redesigns and requalifies them:
 3. one owner for bulk-IN routing and strict A0/B0 phase validation;
 4. TLS 1.2 PSK with reader as client and host as server;
 5. bounded 80 × 64 image parsing with record CRC verification;
-6. generation-bound no-finger background and original native preprocessing;
+6. generation-bound no-finger background and calibration with fresh native
+   preprocessing per acquisition;
 7. strict biometric-envelope parsing, current OTP binding and sensitive template handling;
 8. one acquisition per explicit verify/identify action;
 9. original twelve-stage enrollment with unchanged retry/defer policy;
-10. release/STOP/drain before clean reuse, with poison on uncertainty;
+10. generation fencing and host drain before a fresh epoch, STOP for ordinary
+    verify/identify completion, and fail-closed handling outside the permitted
+    recovery paths;
 11. stock fprintd/PAM/KDE ownership and working password fallback;
 12. service quiescence before runtime replacement or removal;
 13. preservation of host pairing state and fprintd templates; and
