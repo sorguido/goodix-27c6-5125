@@ -12,6 +12,7 @@ typedef enum
   GOODIX_ENROLLMENT_POST_TLS_ERROR_STATE,
   GOODIX_ENROLLMENT_POST_TLS_ERROR_FRAME,
   GOODIX_ENROLLMENT_POST_TLS_ERROR_EVENT,
+  GOODIX_ENROLLMENT_POST_TLS_ERROR_IRQ80_LIMIT,
   GOODIX_ENROLLMENT_POST_TLS_ERROR_UNUSABLE_CONTACT,
 } GoodixEnrollmentPostTlsError;
 
@@ -60,6 +61,13 @@ goodix_enrollment_post_tls_events_error_is_unusable_contact (const GError *error
 {
   return g_error_matches (error, GOODIX_ENROLLMENT_POST_TLS_ERROR,
                           GOODIX_ENROLLMENT_POST_TLS_ERROR_UNUSABLE_CONTACT);
+}
+
+gboolean
+goodix_enrollment_post_tls_events_error_is_irq80_limit (const GError *error)
+{
+  return g_error_matches (error, GOODIX_ENROLLMENT_POST_TLS_ERROR,
+                          GOODIX_ENROLLMENT_POST_TLS_ERROR_IRQ80_LIMIT);
 }
 
 static gboolean
@@ -479,7 +487,7 @@ goodix_enrollment_post_tls_events_handle_a0 (
           g_message ("GOODIX_IRQ80 path=enrollment event=reject reason=limit count=%u contacts=%u",
                      events->irq80_count,
                      events->audit->lifecycle.plan.pipeline.protocol.observed_primary_stage_count);
-          return events_fail (events, GOODIX_ENROLLMENT_POST_TLS_ERROR_EVENT,
+          return events_fail (events, GOODIX_ENROLLMENT_POST_TLS_ERROR_IRQ80_LIMIT,
                               "Goodix enrollment IRQ0080 limit exceeded while waiting for IRQ2", error);
         }
       if (!goodix_enrollment_lifecycle_adapter_prepare_irq80_rearm (
@@ -492,6 +500,8 @@ goodix_enrollment_post_tls_events_handle_a0 (
       events->irq80_rearm = rearm;
       events->irq80_rearm_event = GOODIX_ENROLLMENT_EVENT_COMMAND_32;
       events->irq80_count++;
+      if (events->audit->lifecycle.plan.pipeline.protocol.observed_primary_stage_count == 0u)
+        events->audit->pre_contact_irq80_count++;
       g_message ("GOODIX_IRQ80 path=enrollment event=rearm count=%u contacts=%u",
                  events->irq80_count,
                  events->audit->lifecycle.plan.pipeline.protocol.observed_primary_stage_count);

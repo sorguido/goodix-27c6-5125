@@ -64,6 +64,7 @@ struct _GoodixPostTlsLifecycle
   gboolean fdt_delta_classified;
   uint16_t baseline_samples[GOODIX_CANONICAL_IMAGE_SAMPLE_COUNT];
   gboolean baseline_valid;
+  GoodixPostTlsRecoveryReason recovery_reason;
   GByteArray *plaintext_pending;
 };
 
@@ -84,8 +85,9 @@ clear_byte_array (GByteArray *bytes)
 }
 
 static void
-lifecycle_fail (GoodixPostTlsLifecycle *lifecycle,
-                GError                 *error)
+lifecycle_fail_with_recovery (GoodixPostTlsLifecycle      *lifecycle,
+                              GError                      *error,
+                              GoodixPostTlsRecoveryReason  recovery)
 {
   if (lifecycle->phase == GOODIX_POST_TLS_PHASE_TERMINAL)
     {
@@ -97,6 +99,7 @@ lifecycle_fail (GoodixPostTlsLifecycle *lifecycle,
                                  GOODIX_POST_TLS_ERROR_STATE,
                                  "post-TLS lifecycle failed");
   lifecycle->phase = GOODIX_POST_TLS_PHASE_TERMINAL;
+  lifecycle->recovery_reason = recovery;
   lifecycle->fresh_down_valid = FALSE;
   lifecycle->learned_fdt_valid = FALSE;
   memset (lifecycle->learned_fdt_table, 0,
@@ -112,6 +115,13 @@ lifecycle_fail (GoodixPostTlsLifecycle *lifecycle,
   goodix_fpi_usb_backend_cancel (lifecycle->backend);
   if (lifecycle->terminal != NULL)
     lifecycle->terminal (lifecycle, lifecycle->error, lifecycle->user_data);
+}
+
+static void
+lifecycle_fail (GoodixPostTlsLifecycle *lifecycle,
+                GError                 *error)
+{
+  lifecycle_fail_with_recovery (lifecycle, error, GOODIX_POST_TLS_RECOVERY_NONE);
 }
 
 static void
@@ -632,6 +642,7 @@ goodix_post_tls_lifecycle_handle_a0 (GoodixPostTlsLifecycle *lifecycle,
   guint16 irq;
   guint16 flags;
   GoodixPostTlsPhase phase_at_entry;
+  GoodixPostTlsRecoveryReason pending_recovery = GOODIX_POST_TLS_RECOVERY_NONE;
   g_autoptr(GError) error = NULL;
 
   if (lifecycle == NULL || frame == NULL ||
@@ -720,7 +731,14 @@ goodix_post_tls_lifecycle_handle_a0 (GoodixPostTlsLifecycle *lifecycle,
                raw, flags, lifecycle->current_fdt_table));
 
         if (!accepted)
-          goto unexpected;
+          {
+            if (!first_sample && message.control == 0x36 && length == 16u &&
+                event_fields (&message, &irq, &flags, &raw) &&
+                irq == 0x0100 && flags != 0u &&
+                (flags & (guint16) ~GOODIX_FDT_TOUCH_MASK) == 0u)
+              pending_recovery = GOODIX_POST_TLS_RECOVERY_TRANSIENT_FDT_TOUCH_BITS;
+            goto unexpected;
+          }
       }
       if (lifecycle->audit != NULL)
         lifecycle->audit->fdt_irq100_count++;
@@ -740,9 +758,13 @@ goodix_post_tls_lifecycle_handle_a0 (GoodixPostTlsLifecycle *lifecycle,
         }
       else
         {
-          if (!lifecycle->fdt_delta_classified ||
-              !classify_fdt_delta (lifecycle, 1u, 2u))
+          if (!lifecycle->fdt_delta_classified)
             goto unexpected;
+          if (!classify_fdt_delta (lifecycle, 1u, 2u))
+            {
+              pending_recovery = GOODIX_POST_TLS_RECOVERY_TRANSIENT_FDT_DELTA;
+              goto unexpected;
+            }
           memcpy (lifecycle->learned_fdt_table,
                   lifecycle->current_fdt_table,
                   sizeof lifecycle->learned_fdt_table);
@@ -785,7 +807,10 @@ goodix_post_tls_lifecycle_handle_a0 (GoodixPostTlsLifecycle *lifecycle,
           lifecycle->fdt_threshold = body[1];
           lifecycle->fdt_threshold_valid = TRUE;
           if (!classify_fdt_delta (lifecycle, 0u, 1u))
-            goto unexpected;
+            {
+              pending_recovery = GOODIX_POST_TLS_RECOVERY_TRANSIENT_FDT_DELTA;
+              goto unexpected;
+            }
           submit_or_fail (lifecycle,
                           submit_simple (lifecycle, 0x20,
                                          GOODIX_POST_TLS_PHASE_FDT_20,
@@ -859,8 +884,12 @@ goodix_post_tls_lifecycle_handle_a0 (GoodixPostTlsLifecycle *lifecycle,
             {
               g_message ("GOODIX_IRQ80 path=post-tls event=reject reason=limit count=%u",
                          lifecycle->first_contact_irq80_count);
-              lifecycle_fail_literal (lifecycle, GOODIX_POST_TLS_ERROR_PROTOCOL,
-                                      "Goodix first-contact IRQ0080 limit exceeded");
+              lifecycle_fail_with_recovery (
+                lifecycle,
+                g_error_new_literal (GOODIX_POST_TLS_ERROR,
+                                     GOODIX_POST_TLS_ERROR_PROTOCOL,
+                                     "Goodix first-contact IRQ0080 limit exceeded"),
+                GOODIX_POST_TLS_RECOVERY_TRANSIENT_IRQ80_LIMIT);
               break;
             }
           if (lifecycle->out_pending ||
@@ -1034,7 +1063,7 @@ unexpected:
       (guint) lifecycle->ack_seen, lifecycle->fdt_raw_count,
       (guint) lifecycle->baseline_valid);
     goodix_a0_message_clear (&message);
-    lifecycle_fail (lifecycle, rejection);
+    lifecycle_fail_with_recovery (lifecycle, rejection, pending_recovery);
   }
 }
 
@@ -1304,6 +1333,14 @@ const GError *
 goodix_post_tls_lifecycle_get_error (const GoodixPostTlsLifecycle *lifecycle)
 {
   return lifecycle != NULL ? lifecycle->error : NULL;
+}
+
+GoodixPostTlsRecoveryReason
+goodix_post_tls_lifecycle_get_recovery_reason (
+  const GoodixPostTlsLifecycle *lifecycle)
+{
+  return lifecycle != NULL ? lifecycle->recovery_reason :
+                             GOODIX_POST_TLS_RECOVERY_NONE;
 }
 
 gboolean

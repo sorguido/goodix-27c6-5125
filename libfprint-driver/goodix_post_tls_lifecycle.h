@@ -56,6 +56,14 @@ typedef enum
   GOODIX_POST_TLS_FDT_SEED_ABSENT_ZERO,
 } GoodixPostTlsFdtSeedMode;
 
+typedef enum
+{
+  GOODIX_POST_TLS_RECOVERY_NONE = 0,
+  GOODIX_POST_TLS_RECOVERY_TRANSIENT_FDT_DELTA,
+  GOODIX_POST_TLS_RECOVERY_TRANSIENT_FDT_TOUCH_BITS,
+  GOODIX_POST_TLS_RECOVERY_TRANSIENT_IRQ80_LIMIT,
+} GoodixPostTlsRecoveryReason;
+
 #define GOODIX_POST_TLS_FDT_TABLE_LENGTH 12u
 #define GOODIX_POST_TLS_FDT_SAMPLE_LIMIT 3u
 #define GOODIX_POST_TLS_FDT_RETRY_LIMIT 0u
@@ -192,6 +200,8 @@ GoodixPostTlsPhase goodix_post_tls_lifecycle_get_phase (
 GoodixPostTlsCaptureProfile goodix_post_tls_lifecycle_get_capture_profile (
   const GoodixPostTlsLifecycle *lifecycle);
 const GError *goodix_post_tls_lifecycle_get_error (
+  const GoodixPostTlsLifecycle *lifecycle);
+GoodixPostTlsRecoveryReason goodix_post_tls_lifecycle_get_recovery_reason (
   const GoodixPostTlsLifecycle *lifecycle);
 gboolean goodix_post_tls_lifecycle_needs_receive (
   const GoodixPostTlsLifecycle *lifecycle);

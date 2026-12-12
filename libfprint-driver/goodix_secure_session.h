@@ -204,6 +204,8 @@ GoodixProtocolFailureKind goodix_secure_session_test_e4_failure_kind (
   GoodixE4ContractResult result);
 const gchar *goodix_secure_session_test_e4_failure_message (
   GoodixE4ContractResult result);
+void goodix_secure_session_test_mark_stopped (
+  GoodixSecureSession *session);
 #endif
 
 G_END_DECLS

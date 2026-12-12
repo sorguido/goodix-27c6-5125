@@ -385,6 +385,15 @@ void goodix_device_context_emit_finger_up_ready      (GoodixDeviceContext *ctx);
 void goodix_device_context_emit_cancelled            (GoodixDeviceContext *ctx);
 void goodix_device_context_emit_terminal_error       (GoodixDeviceContext *ctx,
                                                       GError              *error);
+void goodix_device_context_test_inject_protocol_failure (
+                                                      GoodixDeviceContext *ctx,
+                                                      const GError        *error);
+gboolean goodix_device_context_test_handoff_to_post_tls (
+                                                      GoodixDeviceContext *ctx,
+                                                      GError             **error);
+void goodix_device_context_test_deliver_post_tls_plaintext (
+                                                      GoodixDeviceContext *ctx,
+                                                      GBytes              *plaintext);
 #endif
 void goodix_device_context_emit_finger_down_for_generation (GoodixDeviceContext *ctx,
                                                             guint64 generation);

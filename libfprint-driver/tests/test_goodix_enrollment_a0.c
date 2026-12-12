@@ -845,6 +845,7 @@ test_irq80_capture (gconstpointer data)
   rearm_irq80_with_flags (&f, flags);
   assert_irq80_no_progress (&f);
   assert_no_contact_sources (context);
+  g_assert_cmpuint (f.audit.pre_contact_irq80_count, ==, 2u);
   begin_contact (&f, 1u);
   assert_no_contact_sources (context);
   g_assert_cmpuint (f.down_count, ==, 1u);

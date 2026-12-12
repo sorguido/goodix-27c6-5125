@@ -80,7 +80,8 @@ a pinned historical release rather than the current `main` branch.
 
 The first fingerprint action initializes the reader by itself. New enrollments
 follow the current native twelve-stage policy; repositioning prompts may require
-additional physical touches.
+additional physical touches. Keep your finger off the reader for 2–3 seconds
+when starting enrollment; touching too early aborts the attempt for a clean retry.
 
 Manage enrolled fingers through KDE's fingerprint settings. At Plasma Login,
 a nonempty password uses ordinary password login immediately. Submitting an

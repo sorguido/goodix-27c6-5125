@@ -49,6 +49,7 @@ typedef struct
   guint16 last_mismatch_observed_irq;
   guint16 last_mismatch_observed_irq_flags;
   guint retry_count;
+  guint pre_contact_irq80_count;
   guint a0_frame_build_count;
   guint submit_count;
   gboolean failed;
@@ -111,6 +112,8 @@ gboolean goodix_enrollment_post_tls_events_is_complete (
   const GoodixEnrollmentPostTlsEvents *events);
 /* Typed terminal condition; this does not authorize a retry or next contact. */
 gboolean goodix_enrollment_post_tls_events_error_is_unusable_contact (
+  const GError *error);
+gboolean goodix_enrollment_post_tls_events_error_is_irq80_limit (
   const GError *error);
 
 /* Kept separate from the exported production audit layout. Counts refer only

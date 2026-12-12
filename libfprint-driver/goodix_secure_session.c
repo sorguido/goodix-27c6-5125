@@ -1414,3 +1414,26 @@ goodix_secure_session_needs_receive (const GoodixSecureSession *session)
          session->phase != GOODIX_SECURE_PHASE_STOP &&
          session->phase != GOODIX_SECURE_PHASE_TERMINAL;
 }
+
+#ifdef GOODIX_ENABLE_TEST_SEAMS
+void
+goodix_secure_session_test_mark_stopped (GoodixSecureSession *session)
+{
+  g_return_if_fail (session != NULL);
+
+  if (session->pace_source_id != 0)
+    {
+      g_source_remove (session->pace_source_id);
+      session->pace_source_id = 0;
+    }
+  session->pace_pending = FALSE;
+  session->out_pending = FALSE;
+  session->phase = GOODIX_SECURE_PHASE_STOP;
+  if (session->backend_callback_owned)
+    {
+      goodix_fpi_usb_backend_set_out_completed_callback (session->backend,
+                                                          NULL, NULL);
+      session->backend_callback_owned = FALSE;
+    }
+}
+#endif
