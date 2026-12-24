@@ -360,6 +360,9 @@ void goodix_device_context_set_fresh_down_table (GoodixDeviceContext *ctx,
                                                  gboolean             fresh);
 void goodix_device_context_set_deactivation_held (GoodixDeviceContext *ctx,
                                                   gboolean             held);
+void goodix_device_context_test_set_tls_cancel_defer_timeout_ms (
+  GoodixDeviceContext *ctx,
+  guint                timeout_ms);
 #endif
 /* Shared production completion; tests may also drive it explicitly. */
 void goodix_device_context_complete_deactivation (GoodixDeviceContext *ctx);

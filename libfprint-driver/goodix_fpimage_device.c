@@ -39,6 +39,7 @@
 #include <string.h>
 
 #define GOODIX_PRODUCTION_TRANSIENT_REOPEN_LIMIT 8u
+#define GOODIX_TLS_CANCEL_DEFER_TIMEOUT_MS 2000u
 
 typedef enum
 {
@@ -76,6 +77,9 @@ struct _GoodixDeviceContext
   gulong                   cancel_handler_id;
   gboolean                 activation_completed;
   gboolean                 activation_cancel_pending;
+  gboolean                 tls_cancel_defer_pending;
+  guint                    tls_cancel_defer_deadline;
+  guint                    tls_cancel_defer_timeout_ms;
 
   gboolean                 release_tail_complete;
   gboolean                 fresh_down_table;
@@ -251,6 +255,10 @@ goodix_fpimage_device_set_context (GoodixFpImageDevice *self,
 }
 
 static void goodix_device_context_set_terminal_fence (GoodixDeviceContext *ctx);
+static void goodix_device_context_clear_tls_cancel_defer (GoodixDeviceContext *ctx);
+static void goodix_device_context_arm_deferred_tls_cancel (GoodixDeviceContext *ctx);
+static void goodix_device_context_finish_deferred_tls_cancel (GoodixDeviceContext *ctx,
+                                                              gboolean             timed_out);
 static void goodix_device_context_maybe_rearm (GoodixDeviceContext *ctx);
 static void goodix_device_context_set_poisoned (GoodixDeviceContext *ctx,
                                                 const GError        *error);
@@ -391,6 +399,7 @@ context_protocol_failure_with_recovery (GoodixDeviceContext           *ctx,
 {
   g_autoptr(GError) local_error = NULL;
   gboolean allow_transient;
+  gboolean deferred_tls_cancel = ctx->tls_cancel_defer_pending;
 #ifdef GOODIX_LIBFPRINT_CHICAGO
   goodix_chicago_clear_binding (ctx->chicago);
 #endif
@@ -416,6 +425,29 @@ context_protocol_failure_with_recovery (GoodixDeviceContext           *ctx,
   local_error = error != NULL ? g_error_copy (error) :
     g_error_new_literal (FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
                          "Goodix production protocol failed closed");
+  if (deferred_tls_cancel)
+    {
+      goodix_device_context_clear_tls_cancel_defer (ctx);
+      goodix_device_context_set_poisoned (ctx, local_error);
+      revoke_production_recovery (ctx, TRUE);
+      if (!ctx->login_close_pending && ctx->deactivation_pending)
+        {
+          ctx->backend_vtable->disarm (ctx, ctx->backend_user_data);
+          ctx->generation = 0;
+        }
+      goodix_device_context_set_terminal_fence (ctx);
+      if (ctx->login_close_pending &&
+          goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
+        {
+          ctx->login_close_pending = FALSE;
+          g_idle_add_full (G_PRIORITY_DEFAULT, login_close_idle,
+                           g_object_ref (ctx->device), g_object_unref);
+        }
+      else if (ctx->deactivation_pending && !ctx->deactivation_held &&
+               goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
+        goodix_device_context_complete_deactivation (ctx);
+      return;
+    }
   goodix_device_context_set_poisoned (ctx, local_error);
   goodix_device_context_set_terminal_fence (ctx);
   if (allow_transient)
@@ -493,6 +525,8 @@ context_usb_drained (GoodixFpiUsbBackend *backend,
 {
   GoodixDeviceContext *ctx = user_data;
   (void) backend;
+  if (ctx->tls_cancel_defer_pending)
+    return;
   if (ctx->login_close_pending)
     {
       ctx->login_close_pending = FALSE;
@@ -1694,6 +1728,7 @@ goodix_device_context_free (GoodixDeviceContext              *ctx,
                       ctx->enrollment_binding));
 
   g_clear_handle_id (&ctx->login_deadline, g_source_remove);
+  goodix_device_context_clear_tls_cancel_defer (ctx);
 #ifdef GOODIX_LIBFPRINT_CHICAGO
   goodix_chicago_clear_binding (ctx->chicago);
 #endif
@@ -2002,6 +2037,7 @@ goodix_fpimage_device_release_claim (GoodixFpImageDevice *self,
 static void
 goodix_device_context_release_epoch_objects (GoodixDeviceContext *ctx)
 {
+  goodix_device_context_clear_tls_cancel_defer (ctx);
 #ifdef GOODIX_LIBFPRINT_CHICAGO
   goodix_chicago_clear_binding (ctx->chicago);
 #endif
@@ -2190,6 +2226,7 @@ goodix_device_context_reset_for_capture_reopen (GoodixDeviceContext *ctx,
   ctx->poisoned = FALSE;
   ctx->activation_completed = FALSE;
   ctx->activation_cancel_pending = FALSE;
+  goodix_device_context_clear_tls_cancel_defer (ctx);
   ctx->deactivation_held = FALSE;
   ctx->deactivation_pending = FALSE;
   ctx->deactivation_nonquiescent = FALSE;
@@ -2373,6 +2410,84 @@ goodix_device_context_set_poisoned (GoodixDeviceContext *ctx,
   ctx->poisoned = TRUE;
   if (error != NULL && ctx->terminal_error == NULL)
     ctx->terminal_error = g_error_copy (error);
+}
+
+static void
+goodix_device_context_clear_tls_cancel_defer (GoodixDeviceContext *ctx)
+{
+  if (ctx == NULL)
+    return;
+  ctx->tls_cancel_defer_pending = FALSE;
+  g_clear_handle_id (&ctx->tls_cancel_defer_deadline, g_source_remove);
+}
+
+static void
+goodix_device_context_finish_deferred_tls_cancel (GoodixDeviceContext *ctx,
+                                                  gboolean             timed_out)
+{
+  goodix_device_context_clear_tls_cancel_defer (ctx);
+  if (timed_out)
+    {
+      g_autoptr(GError) error = g_error_new_literal (
+        G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
+        "Goodix mid-TLS cancellation barrier expired");
+
+      revoke_production_recovery (ctx, TRUE);
+      goodix_device_context_set_poisoned (ctx, error);
+      g_message ("GOODIX_TLS_CANCEL_DEFER event=timeout");
+    }
+  else
+    g_message ("GOODIX_TLS_CANCEL_DEFER event=completed tls=1");
+
+  if (ctx->login_close_pending)
+    {
+      goodix_device_context_set_terminal_fence (ctx);
+      if (ctx->login_close_pending &&
+          goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
+        {
+          ctx->login_close_pending = FALSE;
+          g_idle_add_full (G_PRIORITY_DEFAULT, login_close_idle,
+                           g_object_ref (ctx->device), g_object_unref);
+        }
+    }
+  else if (ctx->deactivation_pending)
+    {
+      ctx->backend_vtable->disarm (ctx, ctx->backend_user_data);
+      ctx->generation = 0;
+      goodix_device_context_set_terminal_fence (ctx);
+      if (ctx->deactivation_pending && !ctx->deactivation_held &&
+          goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
+        goodix_device_context_complete_deactivation (ctx);
+    }
+}
+
+static gboolean
+tls_cancel_defer_timeout_cb (gpointer user_data)
+{
+  GoodixDeviceContext *ctx = user_data;
+
+  ctx->tls_cancel_defer_deadline = 0;
+  if (ctx->tls_cancel_defer_pending)
+    goodix_device_context_finish_deferred_tls_cancel (ctx, TRUE);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+goodix_device_context_arm_deferred_tls_cancel (GoodixDeviceContext *ctx)
+{
+  guint timeout_ms = ctx->tls_cancel_defer_timeout_ms != 0u ?
+    ctx->tls_cancel_defer_timeout_ms : GOODIX_TLS_CANCEL_DEFER_TIMEOUT_MS;
+
+  goodix_device_context_clear_tls_cancel_defer (ctx);
+  ctx->tls_cancel_defer_pending = TRUE;
+  ctx->tls_cancel_defer_deadline =
+    g_timeout_add_full (G_PRIORITY_DEFAULT, timeout_ms,
+                        tls_cancel_defer_timeout_cb, ctx, NULL);
+  g_message (
+    "GOODIX_TLS_CANCEL_DEFER event=armed phase=%s timeout_ms=%u",
+    goodix_secure_phase_name (
+      goodix_secure_session_get_phase (ctx->secure_session)),
+    timeout_ms);
 }
 
 static void
@@ -2619,6 +2734,13 @@ goodix_fpimage_device_img_close (FpImageDevice *dev)
   if (ctx->login_preparing || ctx->login_series)
     {
       g_clear_handle_id (&ctx->login_deadline, g_source_remove);
+      if (!ctx->terminal_fence && !ctx->poisoned &&
+          goodix_secure_session_is_tls_in_flight (ctx->secure_session))
+        {
+          ctx->login_close_pending = TRUE;
+          goodix_device_context_arm_deferred_tls_cancel (ctx);
+          return;
+        }
       goodix_device_context_set_terminal_fence (ctx);
       if (!goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
         {
@@ -2630,6 +2752,7 @@ goodix_fpimage_device_img_close (FpImageDevice *dev)
   g_assert (ctx->state != GOODIX_DEVICE_CONTEXT_STATE_CLOSING);
 
   ctx->activation_cancel_pending = FALSE;
+  goodix_device_context_clear_tls_cancel_defer (ctx);
   goodix_device_context_set_terminal_fence (ctx);
   goodix_device_context_set_state (ctx,
                                    GOODIX_DEVICE_CONTEXT_STATE_CLOSING);
@@ -3073,13 +3196,19 @@ goodix_fpimage_device_deactivate (FpImageDevice *dev)
            !production_recovery_is_transient (
              ctx->production_deactivation_recovery))
     revoke_production_recovery (ctx, TRUE);
+  ctx->deactivation_nonquiescent = cancelled;
+  if (!ctx->terminal_fence && !ctx->poisoned &&
+      goodix_secure_session_is_tls_in_flight (ctx->secure_session))
+    {
+      goodix_device_context_arm_deferred_tls_cancel (ctx);
+      return;
+    }
   goodix_device_context_set_terminal_fence (ctx);
   ctx->backend_vtable->disarm (ctx, ctx->backend_user_data);
 
   /* Host callbacks are fenced, but arbitrary device-side quiescence remains
    * unproven.  Never advertise this cancellation path as safely inactive. */
   ctx->generation = 0;
-  ctx->deactivation_nonquiescent = cancelled;
 
   if (ctx->deactivation_pending && !ctx->deactivation_held &&
       goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
@@ -4144,7 +4273,7 @@ context_secure_phase (GoodixSecureSession *session,
   if (generation == ctx->generation && ctx->phase_observer != NULL)
     ctx->phase_observer (phase, generation, ctx->phase_observer_data);
   if (phase != GOODIX_SECURE_PHASE_STOP || generation != ctx->generation ||
-      ctx->terminal_fence || ctx->post_tls_lifecycle == NULL)
+      ctx->terminal_fence)
     return;
   if (ctx->pairing_activation != NULL)
     {
@@ -4168,6 +4297,13 @@ context_secure_phase (GoodixSecureSession *session,
       ctx->runtime_coordinator_audit.decision =
         GOODIX_RUNTIME_COORDINATOR_DECISION_READY_ACTIVE;
     }
+  if (ctx->tls_cancel_defer_pending)
+    {
+      goodix_device_context_finish_deferred_tls_cancel (ctx, FALSE);
+      return;
+    }
+  if (ctx->post_tls_lifecycle == NULL)
+    return;
   goodix_secure_session_set_post_tls_plaintext_callback (
     session, context_post_tls_plaintext, ctx);
   if (!goodix_secure_session_handoff_backend (session, &error) ||
@@ -4302,9 +4438,8 @@ goodix_device_context_start_secure_session (
     context_secure_terminal, ctx, audit, tls_audit, error);
   if (ctx->secure_session == NULL)
     return FALSE;
-  if (ctx->post_tls_lifecycle != NULL)
-    goodix_secure_session_set_phase_callback (ctx->secure_session,
-                                              context_secure_phase, ctx);
+  goodix_secure_session_set_phase_callback (ctx->secure_session,
+                                            context_secure_phase, ctx);
   if (!goodix_secure_session_start (ctx->secure_session, error) ||
       !goodix_device_context_arm_receive (ctx, error))
     {
@@ -4635,6 +4770,15 @@ goodix_device_context_set_deactivation_held (GoodixDeviceContext *ctx,
   g_return_if_fail (ctx != NULL);
   ctx->deactivation_held = !!held;
 }
+
+void
+goodix_device_context_test_set_tls_cancel_defer_timeout_ms (
+  GoodixDeviceContext *ctx,
+  guint                timeout_ms)
+{
+  g_return_if_fail (ctx != NULL);
+  ctx->tls_cancel_defer_timeout_ms = timeout_ms;
+}
 #endif
 
 static void
@@ -4647,6 +4791,8 @@ goodix_device_context_finish_deactivation (GoodixDeviceContext *ctx)
   g_return_if_fail (ctx != NULL);
   g_return_if_fail (ctx->deactivation_pending);
   g_return_if_fail (ctx->state == GOODIX_DEVICE_CONTEXT_STATE_DEACTIVATING);
+  if (ctx->tls_cancel_defer_pending)
+    return;
   if (!goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
     return;
 
@@ -4806,6 +4952,8 @@ goodix_device_context_complete_deactivation (GoodixDeviceContext *ctx)
   g_return_if_fail (ctx != NULL);
   g_return_if_fail (ctx->deactivation_pending);
   g_return_if_fail (ctx->state == GOODIX_DEVICE_CONTEXT_STATE_DEACTIVATING);
+  if (ctx->tls_cancel_defer_pending)
+    return;
   if (!goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
     return;
 

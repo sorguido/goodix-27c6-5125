@@ -1415,6 +1415,16 @@ goodix_secure_session_needs_receive (const GoodixSecureSession *session)
          session->phase != GOODIX_SECURE_PHASE_TERMINAL;
 }
 
+gboolean
+goodix_secure_session_is_tls_in_flight (const GoodixSecureSession *session)
+{
+  if (session == NULL || !session->started)
+    return FALSE;
+  return (session->phase == GOODIX_SECURE_PHASE_D1 &&
+          session->command_submitted) ||
+         session->phase == GOODIX_SECURE_PHASE_TLS;
+}
+
 #ifdef GOODIX_ENABLE_TEST_SEAMS
 void
 goodix_secure_session_test_mark_stopped (GoodixSecureSession *session)

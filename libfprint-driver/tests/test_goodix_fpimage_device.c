@@ -5410,6 +5410,323 @@ test_same_claim_critical_failure_denies_reopen (void)
   }
 }
 
+static void
+mid_tls_cancel_wait_deactivating (TestFixture *f)
+{
+  gint64 deadline = g_get_monotonic_time () + TEST_TIMEOUT_MS * 1000;
+
+  while (goodix_device_context_get_state (f->ctx) !=
+           GOODIX_DEVICE_CONTEXT_STATE_DEACTIVATING &&
+         g_get_monotonic_time () < deadline)
+    g_main_context_iteration (NULL, FALSE);
+  g_assert_cmpint (goodix_device_context_get_state (f->ctx), ==,
+                   GOODIX_DEVICE_CONTEXT_STATE_DEACTIVATING);
+}
+
+static void
+mid_tls_cancel_drain (TestFixture      *f,
+                      PairingGraphSeam *seam)
+{
+  GoodixFpiUsbBackend *backend =
+    goodix_device_context_get_fpi_usb_backend (f->ctx);
+  g_autoptr(GError) cancelled = g_error_new_literal (
+    G_IO_ERROR, G_IO_ERROR_CANCELLED, "synthetic cancelled transfer");
+  gint64 deadline = g_get_monotonic_time () + TEST_TIMEOUT_MS * 1000;
+
+  while (!f->done && g_get_monotonic_time () < deadline)
+    {
+      while (!g_queue_is_empty (seam->out))
+        pairing_graph_complete_out (f, pairing_graph_pop_out (seam),
+                                    cancelled);
+      if (goodix_fpi_usb_backend_get_outstanding (backend) != 0u)
+        goodix_device_context_complete_receive (
+          f->ctx, seam->generation, NULL, 0, cancelled);
+      g_main_context_iteration (NULL, FALSE);
+    }
+  test_wait (f);
+}
+
+static void
+mid_tls_cancel_drive_to_d1_submitted (TestFixture      *f,
+                                      PairingGraphSeam *seam)
+{
+  GoodixSecureSession *session =
+    goodix_device_context_get_secure_session (f->ctx);
+
+  g_assert_nonnull (session);
+  while (goodix_secure_session_get_phase (session) < GOODIX_SECURE_PHASE_D1)
+    {
+      g_assert_false (goodix_secure_session_is_tls_in_flight (session));
+      pairing_graph_respond_secure (f, seam);
+    }
+  g_assert_cmpint (goodix_secure_session_get_phase (session), ==,
+                   GOODIX_SECURE_PHASE_D1);
+  g_assert_true (goodix_secure_session_is_tls_in_flight (session));
+  pairing_graph_respond_secure (f, seam);
+  g_assert_true (goodix_secure_session_is_tls_in_flight (session));
+}
+
+static void
+mid_tls_cancel_send_client_hello (TestFixture           *f,
+                                  PairingGraphSeam      *seam,
+                                  PairingGraphTlsClient *client)
+{
+  int result = SSL_do_handshake (client->ssl);
+
+  if (result != 1)
+    {
+      int ssl_error = SSL_get_error (client->ssl, result);
+
+      g_assert_true (ssl_error == SSL_ERROR_WANT_READ ||
+                     ssl_error == SSL_ERROR_WANT_WRITE);
+    }
+  pairing_graph_feed_client_records (f, client);
+  pairing_graph_drain_server_records (f, seam, client);
+  g_assert_cmpint (
+    goodix_secure_session_get_phase (
+      goodix_device_context_get_secure_session (f->ctx)), ==,
+    GOODIX_SECURE_PHASE_TLS);
+  g_assert_false (SSL_is_init_finished (client->ssl));
+  g_assert_true (
+    goodix_secure_session_is_tls_in_flight (
+      goodix_device_context_get_secure_session (f->ctx)));
+}
+
+static void
+mid_tls_cancel_assert_reopen_denied (TestFixture      *f,
+                                     PairingGraphSeam *seam)
+{
+  g_autoptr(GPtrArray) gallery = g_ptr_array_new_with_free_func (
+    g_object_unref);
+  g_autoptr(GCancellable) cancellable = g_cancellable_new ();
+  guint claims_before = seam->claim_count;
+
+  f->done = FALSE;
+  f->completion_count = 0u;
+  f->success = FALSE;
+  g_clear_error (&f->error);
+  fp_device_identify (FP_DEVICE (f->device), gallery, cancellable,
+                      NULL, NULL, NULL, (GAsyncReadyCallback) identify_cb, f);
+  test_wait (f);
+  g_assert_false (f->success);
+  g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+  g_assert_nonnull (f->error);
+  g_assert_cmpuint (seam->claim_count, ==, claims_before);
+  g_clear_error (&f->error);
+}
+
+static void
+test_same_claim_mid_tls_cancel_deferral (void)
+{
+  PairingGraphSeam seam = { 0 };
+  TestFixture *f;
+  g_autofree gchar *state_directory =
+    pairing_graph_new_directory ("goodix-mid-tls-cancel.XXXXXX");
+  g_autofree gchar *legacy_directory =
+    g_strconcat (state_directory, "-legacy-absent", NULL);
+  guint8 psk[GOODIX_SELF_STATE_PSK_LENGTH];
+  GoodixProductionEnrollmentAudit audit;
+
+  for (guint i = 0; i < sizeof psk; i++)
+    psk[i] = (guint8) (0x31u + i);
+  pairing_graph_seam_init (&seam, psk, 0x70u);
+  f = pairing_graph_fixture_new (&seam, state_directory, legacy_directory,
+                                 psk);
+  fixture_open (f);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, pairing_graph_submit_seam, &seam);
+
+  /* Initial pairing epoch to create an ACTIVE state-v2 directory. */
+  {
+    g_autoptr(GCancellable) init_cancel = g_cancellable_new ();
+
+    pairing_graph_start_identify (f, &seam, init_cancel);
+    pairing_graph_run_preflight (f, &seam);
+    pairing_graph_complete_e0 (f, &seam);
+    pairing_graph_respond_readback (f, &seam, 0xbb010002u, seam.bb010002,
+                                    sizeof seam.bb010002);
+    pairing_graph_respond_readback (f, &seam, 0xbb020003u,
+                                    seam.expected_validator,
+                                    sizeof seam.expected_validator);
+    pairing_graph_drive_secure_to_stop (f, &seam);
+    pairing_graph_cancel_and_close (f, &seam, init_cancel);
+  }
+  memcpy (seam.live_validator, seam.expected_validator,
+          sizeof seam.live_validator);
+
+  /* 1. Cancel BEFORE 0xD1 (GOODIX_SECURE_PHASE_A8): immediate fence,
+   * no 0xD1 submitted, clean same-Claim reopen allowed. */
+  fixture_open (f);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, pairing_graph_submit_seam, &seam);
+  {
+    g_autoptr(GCancellable) c = g_cancellable_new ();
+    GoodixSecureSession *session;
+
+    pairing_graph_start_identify (f, &seam, c);
+    pairing_graph_run_preflight (f, &seam);
+    session = goodix_device_context_get_secure_session (f->ctx);
+    g_assert_nonnull (session);
+    pairing_graph_respond_secure (f, &seam); /* REENTRY_RECOVERY_A2 */
+    g_assert_cmpint (goodix_secure_session_get_phase (session), ==,
+                     GOODIX_SECURE_PHASE_A8);
+    g_assert_false (goodix_secure_session_is_tls_in_flight (session));
+
+    g_cancellable_cancel (c);
+    mid_tls_cancel_wait_deactivating (f);
+    g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
+    mid_tls_cancel_drain (f, &seam);
+    g_assert_false (f->success);
+    g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error (&f->error);
+    goodix_device_context_get_production_enrollment_audit (f->ctx, &audit);
+    g_assert_cmpuint (audit.tls.handshake_count, ==, 0u);
+    g_assert_cmpuint (audit.secure.command_count, ==, 2u);
+  }
+
+  /* 2A. Cancel AFTER 0xD1 submitted (before ClientHello): deferred until
+   * TLS finishes, no D4 sent, clean same-Claim reopen allowed. */
+  {
+    g_autoptr(GCancellable) c = g_cancellable_new ();
+    PairingGraphTlsClient client;
+    GoodixSecureSession *session;
+
+    pairing_graph_start_identify (f, &seam, c);
+    pairing_graph_run_preflight (f, &seam);
+    mid_tls_cancel_drive_to_d1_submitted (f, &seam);
+    session = goodix_device_context_get_secure_session (f->ctx);
+
+    g_cancellable_cancel (c);
+    mid_tls_cancel_wait_deactivating (f);
+    g_assert_cmpint (goodix_device_context_get_state (f->ctx), ==,
+                     GOODIX_DEVICE_CONTEXT_STATE_DEACTIVATING);
+    g_assert_false (goodix_device_context_get_terminal_fence (f->ctx));
+    g_assert_false (f->done);
+    g_assert_true (goodix_secure_session_is_tls_in_flight (session));
+
+    pairing_graph_client_init (&client, &seam);
+    g_assert_true (pairing_graph_pump_tls (f, &seam, &client));
+    pairing_graph_client_clear (&client);
+    g_assert_cmpint (goodix_secure_session_get_phase (session), ==,
+                     GOODIX_SECURE_PHASE_STOP);
+    g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
+    mid_tls_cancel_drain (f, &seam);
+    g_assert_false (f->success);
+    g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error (&f->error);
+    goodix_device_context_get_production_enrollment_audit (f->ctx, &audit);
+    g_assert_cmpuint (audit.tls.handshake_count, ==, 1u);
+    g_assert_cmpuint (audit.post_tls.d4_count, ==, 0u);
+  }
+
+  /* 2B. Cancel MID-TLS (after ClientHello + ServerHello/ServerHelloDone):
+   * deferred until TLS finishes, no D4 sent, clean same-Claim reopen allowed. */
+  {
+    g_autoptr(GCancellable) c = g_cancellable_new ();
+    PairingGraphTlsClient client;
+    GoodixSecureSession *session;
+
+    pairing_graph_start_identify (f, &seam, c);
+    pairing_graph_run_preflight (f, &seam);
+    mid_tls_cancel_drive_to_d1_submitted (f, &seam);
+    session = goodix_device_context_get_secure_session (f->ctx);
+    pairing_graph_client_init (&client, &seam);
+    mid_tls_cancel_send_client_hello (f, &seam, &client);
+
+    g_cancellable_cancel (c);
+    mid_tls_cancel_wait_deactivating (f);
+    g_assert_cmpint (goodix_device_context_get_state (f->ctx), ==,
+                     GOODIX_DEVICE_CONTEXT_STATE_DEACTIVATING);
+    g_assert_false (goodix_device_context_get_terminal_fence (f->ctx));
+    g_assert_false (f->done);
+
+    g_assert_true (pairing_graph_pump_tls (f, &seam, &client));
+    pairing_graph_client_clear (&client);
+    g_assert_cmpint (goodix_secure_session_get_phase (session), ==,
+                     GOODIX_SECURE_PHASE_STOP);
+    g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
+    mid_tls_cancel_drain (f, &seam);
+    g_assert_false (f->success);
+    g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error (&f->error);
+    goodix_device_context_get_production_enrollment_audit (f->ctx, &audit);
+    g_assert_cmpuint (audit.tls.handshake_count, ==, 1u);
+    g_assert_cmpuint (audit.post_tls.d4_count, ==, 0u);
+  }
+
+  /* 3. Watchdog timeout mid-TLS: fences, poisons, denies same-Claim reopen. */
+  {
+    g_autoptr(GCancellable) c = g_cancellable_new ();
+    PairingGraphTlsClient client;
+    gint64 deadline;
+
+    goodix_device_context_test_set_tls_cancel_defer_timeout_ms (f->ctx, 20u);
+    pairing_graph_start_identify (f, &seam, c);
+    pairing_graph_run_preflight (f, &seam);
+    mid_tls_cancel_drive_to_d1_submitted (f, &seam);
+    pairing_graph_client_init (&client, &seam);
+    mid_tls_cancel_send_client_hello (f, &seam, &client);
+
+    g_cancellable_cancel (c);
+    mid_tls_cancel_wait_deactivating (f);
+    g_assert_false (goodix_device_context_get_terminal_fence (f->ctx));
+    deadline = g_get_monotonic_time () + 500000;
+    while (!goodix_device_context_get_terminal_fence (f->ctx) &&
+           g_get_monotonic_time () < deadline)
+      g_main_context_iteration (NULL, FALSE);
+    g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
+    mid_tls_cancel_drain (f, &seam);
+    pairing_graph_client_clear (&client);
+    g_assert_false (f->success);
+    g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error (&f->error);
+    g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+    goodix_device_context_get_production_enrollment_audit (f->ctx, &audit);
+    g_assert_cmpuint (audit.tls.handshake_count, ==, 0u);
+    mid_tls_cancel_assert_reopen_denied (f, &seam);
+    fixture_close (f);
+  }
+
+  /* 4. Protocol error during deferred mid-TLS cancel: fences, poisons,
+   * drains without hanging, denies same-Claim reopen. */
+  fixture_open (f);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, pairing_graph_submit_seam, &seam);
+  {
+    g_autoptr(GCancellable) c = g_cancellable_new ();
+    PairingGraphTlsClient client;
+    static const guint8 bad_b0[] = { 0xb0u, 0x05u, 0x00u, 0x00u,
+                                     0x00u, 0x00u, 0x00u, 0x00u, 0x00u };
+
+    goodix_device_context_test_set_tls_cancel_defer_timeout_ms (f->ctx, 500u);
+    pairing_graph_start_identify (f, &seam, c);
+    pairing_graph_run_preflight (f, &seam);
+    mid_tls_cancel_drive_to_d1_submitted (f, &seam);
+    pairing_graph_client_init (&client, &seam);
+    mid_tls_cancel_send_client_hello (f, &seam, &client);
+
+    g_cancellable_cancel (c);
+    mid_tls_cancel_wait_deactivating (f);
+    g_assert_false (goodix_device_context_get_terminal_fence (f->ctx));
+    goodix_device_context_complete_receive (
+      f->ctx, seam.generation, bad_b0, sizeof bad_b0, NULL);
+    g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
+    mid_tls_cancel_drain (f, &seam);
+    pairing_graph_client_clear (&client);
+    g_assert_false (f->success);
+    g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error (&f->error);
+    g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+    mid_tls_cancel_assert_reopen_denied (f, &seam);
+    fixture_close (f);
+  }
+
+  test_fixture_free (f);
+  goodix_fpimage_device_test_clear_production_state_override ();
+  pairing_graph_seam_clear (&seam);
+  pairing_graph_remove_directory (state_directory);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -5516,6 +5833,8 @@ main (int argc, char **argv)
 #endif
   g_test_add_func ("/goodix-fpimage-device/same-claim-critical-failure-denies-reopen",
                    test_same_claim_critical_failure_denies_reopen);
+  g_test_add_func ("/goodix-fpimage-device/same-claim-mid-tls-cancel-deferral",
+                   test_same_claim_mid_tls_cancel_deferral);
   g_test_add_func ("/goodix-fpimage-device/d279-09-production-activation-sync-failure",
                    test_d279_09_production_activation_sync_failure);
   g_test_add_func ("/goodix-fpimage-device/d279-28-production-enrollment-graph",

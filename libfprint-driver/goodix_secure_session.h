@@ -186,6 +186,7 @@ GoodixSecurePhase goodix_secure_session_get_phase (const GoodixSecureSession *se
 const GError     *goodix_secure_session_get_error (const GoodixSecureSession *session);
 GoodixTlsServer  *goodix_secure_session_get_tls_server (GoodixSecureSession *session);
 gboolean          goodix_secure_session_needs_receive (const GoodixSecureSession *session);
+gboolean          goodix_secure_session_is_tls_in_flight (const GoodixSecureSession *session);
 const gchar      *goodix_secure_phase_name (GoodixSecurePhase phase);
 const gchar      *goodix_protocol_failure_kind_name (
   GoodixProtocolFailureKind kind);
