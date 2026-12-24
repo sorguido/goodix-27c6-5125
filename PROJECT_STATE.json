@@ -5,10 +5,10 @@
   "version": "3.0.2",
   "packaging_release": 1,
   "branch": "development",
-  "last_verified_head": "f3dc2b02c30a2ac102ab9ce7f3257981003af204",
+  "last_verified_head": "1a59d0286e83cd34d1faf09fd97e0216f4016e31",
   "main_head": "d500d6838a78d993947b1acfdf91bc2bda89773e",
   "phase": "MID_TLS_CANCEL_INVESTIGATION",
-  "phase_status": "MANDATE_IN_PROGRESS",
+  "phase_status": "REPORT_DELIVERED_AWAITING_MAINTAINER_EVALUATION",
   "completed_gates": [
     "CHICAGOHS_SOFTWARE_RC_READY_FOR_VM",
     "RELEASE_3_0_0_PUBLISHED",
@@ -31,7 +31,10 @@
     "asset_sha256_verified_against_build_record": true,
     "build_record": "development/rpm/builds/3.0.2-1.fc44/result.json",
     "signing_fingerprint": "5FB20F583C831729D5FF073FE99ADAE5B7EA4918",
-    "previous_tags": ["v3.0.1", "v3.0.0"]
+    "previous_tags": [
+      "v3.0.1",
+      "v3.0.0"
+    ]
   },
   "evidence": [
     "docs/VALIDATION.md",
@@ -49,6 +52,6 @@
     "report": "development/mid-tls-cancel/REPORT_mid_tls_cancel.md"
   },
   "reconciliation_note": "2026-12-24: cache rebuilt from Git, tags and GitHub releases. Previous cache described stale 3.0.1 draft finalization on branch fedora45-port; actual state is published 3.0.2 on development. Historical 3.0.1 draft receipts remain in development/rpm/draft-301/. ROADMAP.md still describes the concluded 3.0.0 program: canonical change proposed via Human Gate, not applied.",
-  "next_action": "Complete mandate phases 1-4 (verification, d128bf4 assessment, plan, report). Then await maintainer evaluation; no fix implementation, no publication, no canonical file edits without explicit approval.",
+  "next_action": "Maintainer evaluates development/mid-tls-cancel/REPORT_mid_tls_cancel.md (verdicts, d128bf4 importable with clean rebase, plan P1-P5, Human Gate proposals for ROADMAP.md/CORROBORATIONS.md). No fix implementation, no GitHub publication, no canonical edits until explicit approval.",
   "state_updated": "2026-12-24"
 }
