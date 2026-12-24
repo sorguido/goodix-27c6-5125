@@ -13,30 +13,27 @@
     "provenance": "docs/LICENSING_AND_PROVENANCE.md",
     "private_workspace": "development/"
   },
-  "phase_routes": {
-    "CH0": [
-      "CORROBORATIONS.md",
-      "development/private-root/analysis/CH0_chicago/CH0_OFFLINE_REPORT_2026-10-20.md"
-    ],
-    "CH1": [
-      "production/chicago-native/source-manifest.json",
-      "libfprint-driver/goodix_chicago.c"
-    ],
-    "CH2": [
-      "libfprint-driver/goodix_fpimage_device.c"
-    ],
-    "CH3": [
-      "production/build-public.py",
-      "deployment/install.py",
-      "deployment/recovery/remove.py",
-      "docs/INSTALLATION.md",
-      "docs/UNINSTALL.md"
-    ],
-    "CH4": [
-      "docs/VALIDATION.md",
-      "docs/LICENSING_AND_PROVENANCE.md",
-      "development/private-root/analysis/CHICAGO_RC_2026-10-21/"
+  "active_phase_routes": {
+    "MID_TLS_CANCEL_INVESTIGATION": [
+      "development/mid-tls-cancel/mandato-goodix-mid-tls.md",
+      "libfprint-driver/goodix_fpimage_device.c",
+      "libfprint-driver/goodix_secure_session.c",
+      "libfprint-driver/goodix_secure_session.h",
+      "libfprint-driver/goodix_post_tls_lifecycle.c",
+      "libfprint-driver/tests/test_goodix_fpimage_device.c",
+      "libfprint-driver/tests/run_goodix_fpimage_device_test_inner.sh",
+      "production/source-files.sha256",
+      "production/host-test-only-symbols.txt",
+      "development/mid-tls-cancel/"
     ]
   },
-  "routing_rule": "Leggere i file canonici e lo stato; caricare poi solo gli artefatti pertinenti. C1 e C2 rimandano a fonti esterne: non duplicare dossier senza necessità."
+  "historical_phase_routes": {
+    "CH0": ["development/private-root/analysis/CH0_chicago/CH0_OFFLINE_REPORT_2026-10-20.md"],
+    "CH1": ["production/chicago-native/source-manifest.json", "libfprint-driver/goodix_chicago.c"],
+    "CH3": ["production/build-public.py", "deployment/install.py", "deployment/recovery/remove.py", "docs/INSTALLATION.md", "docs/UNINSTALL.md"],
+    "CH4": ["docs/VALIDATION.md", "docs/LICENSING_AND_PROVENANCE.md"],
+    "RELEASE_3_0_1": ["docs/VALIDATION_3.0.1.md", "development/rpm/draft-301/"],
+    "RELEASE_3_0_2": ["development/rpm/builds/3.0.2-1.fc44/"]
+  },
+  "routing_rule": "Leggere i file canonici e lo stato; caricare poi solo gli artefatti della fase attiva. Le fasi storiche si consultano solo per ricerca mirata. C1-C3 in CORROBORATIONS.md rimandano a fonti esterne: non duplicare dossier."
 }
