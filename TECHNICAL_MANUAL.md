@@ -813,11 +813,33 @@ retry handling. The driver does not loop behind a single `VerifyStart`.
 ### 7.3 Cancellation
 
 Cancellation fences the generation, invalidates pending results, cancels
-host transfers and waits for callbacks and USB work to drain. This applies
-even during activation, including quiet-IN synchronization and TLS setup.
-A clean cancellation of enrollment, verification or identification may allow
+host transfers and waits for callbacks and USB work to drain. A clean
+cancellation of enrollment, verification or identification may allow
 a later explicit action if the context was neither fenced nor poisoned and
 there is no terminal error or independent processing or transport failure.
+
+Abandoning the device between the `0xD1` submission and TLS handshake
+completion is a known firmware hazard: on real APP12508 hardware the MCU
+became unresponsive to `0xA2` and no Linux-side recovery (s2idle, usbreset,
+xHCI port cycle, full poweroff, EC/RTC reset) restored it; booting the
+Windows OEM driver did. The driver therefore never abandons that window on
+its own cancellation paths:
+
+- A cancellation (action cancel or login close) arriving while the
+  handshake is in flight defers the terminal fence until the handshake
+  reaches STOP, then completes the cancellation without starting post-TLS
+  commands. A 2000 ms watchdog bounds the wait; on timeout, or on a
+  protocol/TLS/USB error during the wait, the context fails closed
+  (poisoned, same-Claim reopen denied).
+- The login-prepare deadline extends once by the same 2000 ms while the
+  handshake is in flight (total budget at most 12 s), then fails closed.
+- Cancellation before `0xD1` or after STOP fences immediately; the quiet-IN
+  synchronization and pre-TLS bootstrap tolerate interruption.
+
+The window cannot be suppressed on process shutdown, USB unplug, or when
+the watchdog itself expires; in those cases the device may still wedge and
+the known recovery is a Windows OEM driver boot. Windows pairing material
+is unaffected by the deferral: no persistent device writes are involved.
 
 Cancellation does not require the ordinary verify/identify STOP or issue a
 universal remote reset. The [new epoch](#6-device-initialization-and-secure-session-lifecycle)

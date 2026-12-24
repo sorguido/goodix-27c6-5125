@@ -7,18 +7,19 @@
   "branch": "development",
   "last_verified_head": "1a59d0286e83cd34d1faf09fd97e0216f4016e31",
   "main_head": "d500d6838a78d993947b1acfdf91bc2bda89773e",
-  "phase": "MID_TLS_CANCEL_INVESTIGATION",
-  "phase_status": "REPORT_DELIVERED_AWAITING_MAINTAINER_EVALUATION",
+  "phase": "MID_TLS_FIX_IMPORT",
+  "phase_status": "IMPLEMENTED_HOST_VERIFIED_AWAITING_HARDWARE_GATE",
   "completed_gates": [
     "CHICAGOHS_SOFTWARE_RC_READY_FOR_VM",
     "RELEASE_3_0_0_PUBLISHED",
     "RELEASE_3_0_1_PUBLISHED",
-    "RELEASE_3_0_2_PUBLISHED"
+    "RELEASE_3_0_2_PUBLISHED",
+    "MID_TLS_CANCEL_INVESTIGATION",
+    "MID_TLS_FIX_IMPORT_HOST"
   ],
   "pending_gates": [
-    "MID_TLS_MANDATE_REPORT_AND_PLAN_EVALUATION",
-    "CANONICAL_FILE_CHANGE_APPROVAL_ROADMAP",
-    "MID_TLS_FIX_IMPORT_AND_HARDWARE_VALIDATION"
+    "MID_TLS_HARDWARE_VALIDATION",
+    "RELEASE_DECISION_AND_ISSUE_PUBLICATION"
   ],
   "host_runtime_modified": false,
   "usb_access": false,
@@ -42,16 +43,20 @@
     "development/rpm/builds/3.0.2-1.fc44/"
   ],
   "current_focus": {
-    "topic": "Mid-TLS cancellation wedge: independent verification, assessment of contributor fix, resolution plan",
-    "mandate": "development/mid-tls-cancel/mandato-goodix-mid-tls.md",
-    "contributor_fork": "https://github.com/emilio96/goodix-27c6-5125",
-    "contributor_branch": "fix/same-claim-capture-lifecycle",
-    "contributor_commit": "d128bf4701ce8d5d13626a6bf48a583fcd6504ab",
-    "base_note_correction": "OBSERVED: parent 1501cad of d128bf4 is already an ancestor of main (PR #62 merged). Earlier claim of a pre-#61/#62 base was wrong; delta to main touches only goodix_chicago.c, test_goodix_chicago.c and source-files.sha256.",
-    "scope": "Analysis and host/synthetic tests only; no driver behavior changes, no hardware tests, no GitHub publication until maintainer decision.",
-    "report": "development/mid-tls-cancel/REPORT_mid_tls_cancel.md"
+    "topic": "Mid-TLS fix imported and hardened (P1-P5); hardware validation pending",
+    "commits_local_not_pushed": [
+      "P1 import d128bf4 with author attribution (cherry-pick)",
+      "P2 login deadline one-shot +2s extension while TLS in flight (C12)",
+      "P3/P4 guardrails C10/C11 + resume/watchdog fail-closed tests (C13)",
+      "P5 deferral invariants, ordering, anti-re-arm, phase-callback comment (C14)"
+    ],
+    "host_evidence": "SIGFM 71/71 normal + ASan/UBSan; 3 mid-TLS tests PASS under Chicago (targeted); Chicago native+adapter PASS; LSan baseline unchanged (5224 B / 4 allocs preexisting); ledger sha256sum -c OK",
+    "known_preexisting": "fpimage full suite under Chicago fails /zero-recovery/stage2 identically on main (SIGFM-oriented test file); LSan fixture leak in test_stale_callback_generation_guard out of scope",
+    "report": "development/mid-tls-cancel/REPORT_IMPLEMENTAZIONE_mid_tls.md",
+    "draft_issue": "development/mid-tls-cancel/DRAFT_ISSUE_mid_tls_cancel.md (DO NOT PUBLISH without maintainer)"
   },
   "reconciliation_note": "2026-12-24: cache rebuilt from Git, tags and GitHub releases. Previous cache described stale 3.0.1 draft finalization on branch fedora45-port; actual state is published 3.0.2 on development. Historical 3.0.1 draft receipts remain in development/rpm/draft-301/. ROADMAP.md still describes the concluded 3.0.0 program: canonical change proposed via Human Gate, not applied.",
-  "next_action": "Maintainer evaluates development/mid-tls-cancel/REPORT_mid_tls_cancel.md (verdicts, d128bf4 importable with clean rebase, plan P1-P5, Human Gate proposals for ROADMAP.md/CORROBORATIONS.md). No fix implementation, no GitHub publication, no canonical edits until explicit approval.",
-  "state_updated": "2026-12-24"
+  "next_action": "Await maintainer: (1) push authorization for the implementation commits on development, (2) supervised hardware validation session (max 3 physical attempts, stop at first MATCH, Windows OEM recovery available), (3) issue publication decision. No GitHub publication authorized.",
+  "state_updated": "2026-12-24",
+  "canonical_delegation": "ROADMAP.md rewritten 2026-12-24 per explicit maintainer delegation (implementation mandate); other canonical files untouched; CORROBORATIONS.md proposal NOT approved, not applied."
 }
