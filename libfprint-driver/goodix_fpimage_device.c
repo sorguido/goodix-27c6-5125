@@ -113,6 +113,8 @@ struct _GoodixDeviceContext
   gboolean                   login_ready;
   gboolean                   login_close_pending;
   guint                      login_deadline;
+  gboolean                   login_deadline_tls_extended;
+  guint                      login_deadline_timeout_ms;
   gboolean                   operator_epoch;
   GoodixPreSessionRxSyncAudit pre_session_rx_sync_audit;
   gint64                      pre_session_rx_sync_started_us;
@@ -3245,6 +3247,19 @@ login_deadline (gpointer data)
   g_autoptr(GError) error = g_error_new_literal (
     G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "Goodix login preparation expired; use password");
   ctx->login_deadline = 0;
+  /* Abandoning the device between 0xD1 submission and TLS completion wedges
+   * the MCU. Grant a single bounded extension while the handshake is still
+   * in flight; total login-prepare budget stays <= 10 s + watchdog (12 s). */
+  if (!ctx->login_deadline_tls_extended &&
+      goodix_secure_session_is_tls_in_flight (ctx->secure_session))
+    {
+      guint timeout_ms = ctx->tls_cancel_defer_timeout_ms != 0u ?
+        ctx->tls_cancel_defer_timeout_ms : GOODIX_TLS_CANCEL_DEFER_TIMEOUT_MS;
+      ctx->login_deadline_tls_extended = TRUE;
+      ctx->login_deadline = g_timeout_add (timeout_ms, login_deadline, ctx);
+      g_message ("GOODIX_LOGIN_DEADLINE_TLS_EXTEND timeout_ms=%u", timeout_ms);
+      return G_SOURCE_REMOVE;
+    }
   context_protocol_failure (ctx, error);
   return G_SOURCE_REMOVE;
 }
@@ -3286,7 +3301,12 @@ login_prepare (GoodixFpImageDevice *self)
   g_clear_object (&ctx->usb_cancellable);
   ctx->usb_cancellable = g_cancellable_new ();
   goodix_device_context_set_state (ctx, GOODIX_DEVICE_CONTEXT_STATE_ACTIVATING);
-  ctx->login_deadline = g_timeout_add_seconds (10, login_deadline, ctx);
+  ctx->login_deadline_tls_extended = FALSE;
+  if (ctx->login_deadline_timeout_ms != 0u)
+    ctx->login_deadline = g_timeout_add (ctx->login_deadline_timeout_ms,
+                                         login_deadline, ctx);
+  else
+    ctx->login_deadline = g_timeout_add_seconds (10, login_deadline, ctx);
   if (!goodix_fpi_usb_backend_begin_generation (
         ctx->fpi_usb_backend, ctx->generation, ctx->usb_cancellable, &error))
     {
@@ -4778,6 +4798,29 @@ goodix_device_context_test_set_tls_cancel_defer_timeout_ms (
 {
   g_return_if_fail (ctx != NULL);
   ctx->tls_cancel_defer_timeout_ms = timeout_ms;
+}
+
+void
+goodix_device_context_test_set_login_deadline_ms (GoodixDeviceContext *ctx,
+                                                  guint                timeout_ms)
+{
+  g_return_if_fail (ctx != NULL);
+  ctx->login_deadline_timeout_ms = timeout_ms;
+}
+
+/* Arms the login-prepare deadline timer on a context whose TLS handshake is
+ * driven by a stock production action; host tests cannot run the private
+ * prepared-login consumer end to end (state-v2 material requires the live
+ * preflight), so the deadline mechanism is exercised on a real TLS session. */
+void
+goodix_device_context_test_arm_login_deadline (GoodixDeviceContext *ctx)
+{
+  g_return_if_fail (ctx != NULL);
+  g_return_if_fail (ctx->login_deadline_timeout_ms != 0u);
+  g_clear_handle_id (&ctx->login_deadline, g_source_remove);
+  ctx->login_deadline_tls_extended = FALSE;
+  ctx->login_deadline = g_timeout_add (ctx->login_deadline_timeout_ms,
+                                       login_deadline, ctx);
 }
 #endif
 

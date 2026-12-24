@@ -5727,6 +5727,149 @@ test_same_claim_mid_tls_cancel_deferral (void)
   pairing_graph_remove_directory (state_directory);
 }
 
+static void
+test_login_deadline_mid_tls_extension (void)
+{
+  PairingGraphSeam seam = { 0 };
+  TestFixture *f;
+  g_autofree gchar *state_directory =
+    pairing_graph_new_directory ("goodix-login-mid-tls.XXXXXX");
+  g_autofree gchar *legacy_directory =
+    g_strconcat (state_directory, "-legacy-absent", NULL);
+  guint8 psk[GOODIX_SELF_STATE_PSK_LENGTH];
+  GoodixProductionEnrollmentAudit audit;
+
+  for (guint i = 0; i < sizeof psk; i++)
+    psk[i] = (guint8) (0x31u + i);
+  pairing_graph_seam_init (&seam, psk, 0x70u);
+  f = pairing_graph_fixture_new (&seam, state_directory, legacy_directory,
+                                 psk);
+  fixture_open (f);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, pairing_graph_submit_seam, &seam);
+
+  /* Initial pairing epoch to create an ACTIVE state-v2 directory. */
+  {
+    g_autoptr(GCancellable) init_cancel = g_cancellable_new ();
+
+    pairing_graph_start_identify (f, &seam, init_cancel);
+    pairing_graph_run_preflight (f, &seam);
+    pairing_graph_complete_e0 (f, &seam);
+    pairing_graph_respond_readback (f, &seam, 0xbb010002u, seam.bb010002,
+                                    sizeof seam.bb010002);
+    pairing_graph_respond_readback (f, &seam, 0xbb020003u,
+                                    seam.expected_validator,
+                                    sizeof seam.expected_validator);
+    pairing_graph_drive_secure_to_stop (f, &seam);
+    pairing_graph_cancel_and_close (f, &seam, init_cancel);
+  }
+  memcpy (seam.live_validator, seam.expected_validator,
+          sizeof seam.live_validator);
+
+  /* A. The login deadline (shortened via seam) expires while TLS is in
+   * flight: it is extended exactly once and the handshake is never
+   * abandoned mid-TLS. The ordinary action flow resumes afterwards. */
+  fixture_open (f);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, pairing_graph_submit_seam, &seam);
+  {
+    g_autoptr(GCancellable) c = g_cancellable_new ();
+    PairingGraphTlsClient client;
+    gint64 spin_deadline;
+
+    pairing_graph_start_identify (f, &seam, c);
+    pairing_graph_run_preflight (f, &seam);
+    mid_tls_cancel_drive_to_d1_submitted (f, &seam);
+    pairing_graph_client_init (&client, &seam);
+    mid_tls_cancel_send_client_hello (f, &seam, &client);
+    goodix_device_context_test_set_login_deadline_ms (f->ctx, 40u);
+    goodix_device_context_test_set_tls_cancel_defer_timeout_ms (f->ctx,
+                                                                2000u);
+    goodix_device_context_test_arm_login_deadline (f->ctx);
+
+    g_test_expect_message (NULL, G_LOG_LEVEL_MESSAGE,
+                           "GOODIX_LOGIN_DEADLINE_TLS_EXTEND timeout_ms=*");
+    spin_deadline = g_get_monotonic_time () + 150000;
+    while (g_get_monotonic_time () < spin_deadline)
+      {
+        g_main_context_iteration (NULL, FALSE);
+        g_usleep (1000);
+      }
+    g_test_assert_expected_messages ();
+    g_assert_false (goodix_device_context_get_terminal_fence (f->ctx));
+    g_assert_false (goodix_device_context_get_poisoned (f->ctx));
+    g_assert_true (goodix_secure_session_is_tls_in_flight (
+      goodix_device_context_get_secure_session (f->ctx)));
+
+    g_assert_true (pairing_graph_pump_tls (f, &seam, &client));
+    pairing_graph_client_clear (&client);
+    g_assert_cmpint (goodix_secure_session_get_phase (
+                       goodix_device_context_get_secure_session (f->ctx)),
+                     ==, GOODIX_SECURE_PHASE_STOP);
+    g_assert_false (goodix_device_context_get_terminal_fence (f->ctx));
+    goodix_device_context_get_production_enrollment_audit (f->ctx, &audit);
+    g_assert_cmpuint (audit.tls.handshake_count, ==, 1u);
+
+    /* Handshake done: an ordinary cancel now fences immediately. */
+    g_cancellable_cancel (c);
+    mid_tls_cancel_wait_deactivating (f);
+    g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
+    mid_tls_cancel_drain (f, &seam);
+    g_assert_false (f->success);
+    g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error (&f->error);
+    fixture_close (f);
+  }
+
+  /* B. The handshake outlives even the extended deadline: the second
+   * expiry fails closed (poison + fence + client error) within the
+   * bounded budget, and same-Claim reopen is denied. */
+  fixture_open (f);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, pairing_graph_submit_seam, &seam);
+  {
+    g_autoptr(GCancellable) c = g_cancellable_new ();
+    PairingGraphTlsClient client;
+    gint64 spin_deadline;
+
+    pairing_graph_start_identify (f, &seam, c);
+    pairing_graph_run_preflight (f, &seam);
+    mid_tls_cancel_drive_to_d1_submitted (f, &seam);
+    pairing_graph_client_init (&client, &seam);
+    mid_tls_cancel_send_client_hello (f, &seam, &client);
+    goodix_device_context_test_set_login_deadline_ms (f->ctx, 40u);
+    goodix_device_context_test_set_tls_cancel_defer_timeout_ms (f->ctx, 60u);
+    goodix_device_context_test_arm_login_deadline (f->ctx);
+
+    g_test_expect_message (NULL, G_LOG_LEVEL_MESSAGE,
+                           "GOODIX_LOGIN_DEADLINE_TLS_EXTEND timeout_ms=*");
+    spin_deadline = g_get_monotonic_time () + 1000000;
+    while (!goodix_device_context_get_terminal_fence (f->ctx) &&
+           g_get_monotonic_time () < spin_deadline)
+      {
+        g_main_context_iteration (NULL, FALSE);
+        g_usleep (1000);
+      }
+    g_test_assert_expected_messages ();
+    g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
+    g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+    mid_tls_cancel_drain (f, &seam);
+    pairing_graph_client_clear (&client);
+    g_assert_false (f->success);
+    g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT);
+    g_clear_error (&f->error);
+    goodix_device_context_get_production_enrollment_audit (f->ctx, &audit);
+    g_assert_cmpuint (audit.tls.handshake_count, ==, 0u);
+    mid_tls_cancel_assert_reopen_denied (f, &seam);
+    fixture_close (f);
+  }
+
+  test_fixture_free (f);
+  goodix_fpimage_device_test_clear_production_state_override ();
+  pairing_graph_seam_clear (&seam);
+  pairing_graph_remove_directory (state_directory);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -5835,6 +5978,8 @@ main (int argc, char **argv)
                    test_same_claim_critical_failure_denies_reopen);
   g_test_add_func ("/goodix-fpimage-device/same-claim-mid-tls-cancel-deferral",
                    test_same_claim_mid_tls_cancel_deferral);
+  g_test_add_func ("/goodix-fpimage-device/login-deadline-mid-tls-extension",
+                   test_login_deadline_mid_tls_extension);
   g_test_add_func ("/goodix-fpimage-device/d279-09-production-activation-sync-failure",
                    test_d279_09_production_activation_sync_failure);
   g_test_add_func ("/goodix-fpimage-device/d279-28-production-enrollment-graph",
