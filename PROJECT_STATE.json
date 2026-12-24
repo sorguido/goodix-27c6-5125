@@ -48,7 +48,7 @@
   "publication_authorized": false,
   "evidence": "docs/VALIDATION_3.0.1.md",
   "private_logs": "development/rpm/draft-301/",
-  "next_action": "No further release action authorized. Keep v3.0.1 unpublished; main/development alignment and any publication remain exclusively user decisions. The operational closure cache is outside the tagged RPM source archive.",
+  "next_action": "Give Qwen the mandate file mandato-goodix-mid-tls.md together with this PROJECT_STATE.json. Await verification report and implementation plan; no driver changes, no GitHub publication and no v3.0.1 release action authorized in the meantime. Keep v3.0.1 unpublished; main/development alignment and any publication remain exclusively user decisions.",
   "signed_fingerprint": "5FB20F583C831729D5FF073FE99ADAE5B7EA4918",
   "signed_sha256": {
     "rpmbuild/RPMS/x86_64/goodix-manager-3.0.1-4.fc44.x86_64.rpm": "037994371e8bae489f36d08503e42e9c0817e635f00589aabd6d8ecffab446ba",
@@ -59,5 +59,40 @@
   "draft_release_id": 434891329,
   "draft_release_url": "https://github.com/sorguido/goodix-27c6-5125/releases/tag/untagged-27a9d4ea490c95f4ea9e",
   "draft_release_created": true,
-  "draft_postflight_evidence": "development/rpm/draft-301/authenticated-postflight.json"
+  "draft_postflight_evidence": "development/rpm/draft-301/authenticated-postflight.json",
+  "state_updated": "2026-12-24",
+  "current_focus": {
+    "topic": "Mid-TLS cancellation wedge: verification and resolution plan",
+    "status": "INVESTIGATION_MANDATE_PREPARED_AWAITING_QWEN_REPORT",
+    "summary": "Contributor emilio96 reported on live APP12508 hardware that cancelling strictly between 0xD1 submission and TLS handshake completion wedges the Goodix MCU (unresponsive to 0xA2); Linux-side recovery attempts (s2idle, usbreset, xHCI port cycle, full poweroff, EC/RTC reset) did not recover it, Windows OEM driver boot did. Proposed fix in commit d128bf4 on emilio96 fork branch fix/same-claim-capture-lifecycle: defer terminal fence in deactivate() and login img_close() while TLS in flight, 2000 ms watchdog, fail-closed timeout/protocol-error handling, regression test same-claim-mid-tls-cancel-deferral.",
+    "contributor_fork": "https://github.com/emilio96/goodix-27c6-5125",
+    "contributor_branch": "fix/same-claim-capture-lifecycle",
+    "contributor_commit": "d128bf4",
+    "contributor_commit_url": "https://github.com/emilio96/goodix-27c6-5125/commit/d128bf4",
+    "base_note": "Contributor branch predates the PR #61/#62 merge of 2026-12-12; rebase onto current main and source ledger regeneration expected before any import.",
+    "notification_note": "GitHub email notification of emilio96 comment on PR #62 received 2026-12-24 15:34 Europe/Rome, but the comment is not visible in the PR thread or via API (deleted, hidden or moderated; unknown). Maintainer position: a new defect belongs in a new issue, not in merged PR #62. No reply to be posted to the non-existent comment.",
+    "preliminary_review": {
+      "date": "2026-12-24",
+      "origin": "PRE_EXISTING_HAZARD_EXPOSED_BY_PR62",
+      "origin_detail": "Base code already cancelled the secure session in any phase including D1/TLS; PR #62 classified that cancellation as clean-cancel-reopenable without checking TLS phase and enabled same-Claim reopen, exposing the wedge.",
+      "commit_assessment": "d128bf4 correctly fixes the declared path (deactivate + login img_close), solid test, clean timer/state handling; importable in principle after rebase, subject to Qwen independent verification.",
+      "residual_findings_to_verify": [
+        "HIGH: on_activation_cancellable_cancelled() sets poison + terminal fence immediately while ACTIVATING, no is_tls_in_flight check; second cancellation path for same event",
+        "MEDIUM: img_close() outside login branch and finalize() fence/release immediately with no TLS check",
+        "MEDIUM: login_deadline() abandons mid-TLS if handshake outlives 10 s deadline",
+        "MEDIUM: 2000 ms watchdog reintroduces abandonment on timeout by design (bounded trade-off, preliminarily acceptable)",
+        "LOW: watchdog re-arm on repeated calls; finish_deferred_tls_cancel without pending flags; phase callback registered also without post_tls_lifecycle; disarm/fence order inconsistency",
+        "Suspend/resume during deferred wait not covered by tests"
+      ]
+    },
+    "mandate_file": "mandato-goodix-mid-tls.md",
+    "mandate_scope": "Phase 1 independent verification of each finding (confirmed/refuted/partial, with code evidence); Phase 2 assessment of d128bf4 robustness and importability; Phase 3 prioritized implementation plan for confirmed residual findings; Phase 4 extended report with synthetic test evidence. No driver behavior changes in this phase; implementation only after maintainer evaluates plan and report.",
+    "decision_pending": "Maintainer + Muse evaluate Qwen plan/report and decide whether/how to proceed; also awaiting possible new issue from emilio96. Ownership ambiguity to resolve explicitly: contributor PR vs maintainer integration on main."
+  },
+  "known_discrepancy": {
+    "field": "version",
+    "maintainer_reported": "3.0.2",
+    "this_file_describes": "3.0.1 draft release finalization",
+    "resolution": "Phase 0 of mandate mandato-goodix-mid-tls.md: verify against Git/tags/releases/evidence; Git/evidence wins, repair this cache. Do not assume either version."
+  }
 }
