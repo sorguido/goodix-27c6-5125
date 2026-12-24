@@ -27,10 +27,12 @@ PRIMARY_ARTIFACT=commit P1–P5 su development (import d128bf4 con attribuzione,
   estensione bounded della login deadline, guardrail difensivi, igiene) e
   suite host aggiornate.
 EXIT_GATE=import con attribuzione preservata; suite host SIGFM normale e
-  ASan/UBSan verdi con i nuovi casi mid-TLS; nuovo test verde anche sotto
-  Chicago (run mirato); suite Chicago native+adapter verde; ledger sha256
-  valido; nessun leak nuovo rispetto alla baseline nota; fail-closed su
-  timeout/errori; documentazione tecnica e cache allineate.
+  ASan/UBSan verdi con i tre test mid-TLS (cancel-deferral a 5 scenari,
+  login-deadline extension, guard/resume fail-closed a 7 scenari); i tre
+  test verdi anche sotto Chicago (run mirati); suite Chicago native+adapter
+  verde; ledger sha256 valido; nessun leak nuovo rispetto alla baseline
+  nota; fail-closed su timeout/errori; documentazione tecnica e cache
+  allineate.
 NEXT=MID_TLS_HARDWARE_VALIDATION (Human Gate separato).
 ```
 

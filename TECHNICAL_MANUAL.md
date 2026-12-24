@@ -822,8 +822,9 @@ Abandoning the device between the `0xD1` submission and TLS handshake
 completion is a known firmware hazard: on real APP12508 hardware the MCU
 became unresponsive to `0xA2` and no Linux-side recovery (s2idle, usbreset,
 xHCI port cycle, full poweroff, EC/RTC reset) restored it; booting the
-Windows OEM driver did. The driver therefore never abandons that window on
-its own cancellation paths:
+Windows OEM driver did. On its ordinary cancellation paths — action cancel
+and login close — the driver therefore defers the terminal fence instead
+of abandoning that window:
 
 - A cancellation (action cancel or login close) arriving while the
   handshake is in flight defers the terminal fence until the handshake
@@ -836,9 +837,12 @@ its own cancellation paths:
 - Cancellation before `0xD1` or after STOP fences immediately; the quiet-IN
   synchronization and pre-TLS bootstrap tolerate interruption.
 
-The window cannot be suppressed on process shutdown, USB unplug, or when
-the watchdog itself expires; in those cases the device may still wedge and
-the known recovery is a Windows OEM driver boot. Windows pairing material
+The window cannot be suppressed on process shutdown, USB unplug, when the
+2000 ms watchdog itself expires, on a protocol/TLS/USB error during the
+wait, or on the defensive non-login close path (unreachable with stock
+libfprint/fprintd); in those cases the device may still wedge and the known
+recovery is a Windows OEM driver boot. The bounded watchdog is a deliberate
+trade-off to keep login/PAM latency bounded. Windows pairing material
 is unaffected by the deferral: no persistent device writes are involved.
 
 Cancellation does not require the ordinary verify/identify STOP or issue a

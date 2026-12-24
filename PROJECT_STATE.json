@@ -8,7 +8,7 @@
   "last_verified_head": "1a59d0286e83cd34d1faf09fd97e0216f4016e31",
   "main_head": "d500d6838a78d993947b1acfdf91bc2bda89773e",
   "phase": "MID_TLS_FIX_IMPORT",
-  "phase_status": "IMPLEMENTED_HOST_VERIFIED_AWAITING_HARDWARE_GATE",
+  "phase_status": "CORRECTIVE_REVIEW_APPLIED_HOST_VERIFIED_AWAITING_HARDWARE_GATE",
   "completed_gates": [
     "CHICAGOHS_SOFTWARE_RC_READY_FOR_VM",
     "RELEASE_3_0_0_PUBLISHED",
@@ -45,18 +45,19 @@
   "current_focus": {
     "topic": "Mid-TLS fix imported and hardened (P1-P5); hardware validation pending",
     "commits_local_not_pushed": [
-      "P1 import d128bf4 with author attribution (cherry-pick)",
-      "P2 login deadline one-shot +2s extension while TLS in flight (C12)",
-      "P3/P4 guardrails C10/C11 + resume/watchdog fail-closed tests (C13)",
-      "P5 deferral invariants, ordering, anti-re-arm, phase-callback comment (C14)"
+      "40d9a45 corrective review: guard-only coverage (7 scenarios), defer owner fail-closed hardening, error-branch owner-before-fence restructure, P2 test timing",
+      "(docs commit) manual 7.3 wording, ROADMAP test count, report/issue alignment"
     ],
-    "host_evidence": "SIGFM 71/71 normal + ASan/UBSan; 3 mid-TLS tests PASS under Chicago (targeted); Chicago native+adapter PASS; LSan baseline unchanged (5224 B / 4 allocs preexisting); ledger sha256sum -c OK",
+    "host_evidence": "SIGFM 71/71 normal + ASan/UBSan; 3 mid-TLS tests PASS under Chicago (targeted, guard test now 7 scenarios); Chicago native+adapter PASS; LSan baseline unchanged (5224 B / 4 allocs preexisting); ledger sha256sum -c OK",
     "known_preexisting": "fpimage full suite under Chicago fails /zero-recovery/stage2 identically on main (SIGFM-oriented test file); LSan fixture leak in test_stale_callback_generation_guard out of scope",
     "report": "development/mid-tls-cancel/REPORT_IMPLEMENTAZIONE_mid_tls.md",
-    "draft_issue": "development/mid-tls-cancel/DRAFT_ISSUE_mid_tls_cancel.md (DO NOT PUBLISH without maintainer)"
+    "draft_issue": "development/mid-tls-cancel/DRAFT_ISSUE_mid_tls_cancel.md (DO NOT PUBLISH without maintainer)",
+    "commits_pushed_by_maintainer": "06cf731..27c2239 (P1-P5 + docs)",
+    "review_only_gaps": "login img_close mid-TLS deferral; literal activate_complete sub-path of guard-only completion; non-login img_close guard (log-only)",
+    "app12509_note": "ASSUMED typo in contributor commit message (maintainer unavailable for confirmation); documents stay APP12508; confirmation pending"
   },
   "reconciliation_note": "2026-12-24: cache rebuilt from Git, tags and GitHub releases. Previous cache described stale 3.0.1 draft finalization on branch fedora45-port; actual state is published 3.0.2 on development. Historical 3.0.1 draft receipts remain in development/rpm/draft-301/. ROADMAP.md still describes the concluded 3.0.0 program: canonical change proposed via Human Gate, not applied.",
-  "next_action": "Await maintainer: (1) push authorization for the implementation commits on development, (2) supervised hardware validation session (max 3 physical attempts, stop at first MATCH, Windows OEM recovery available), (3) issue publication decision. No GitHub publication authorized.",
+  "next_action": "Await maintainer: (1) push authorization for corrective commits on development, (2) supervised hardware validation session, (3) issue publication decision, (4) APP12509 confirmation. No GitHub publication authorized.",
   "state_updated": "2026-12-24",
   "canonical_delegation": "ROADMAP.md rewritten 2026-12-24 per explicit maintainer delegation (implementation mandate); other canonical files untouched; CORROBORATIONS.md proposal NOT approved, not applied."
 }
