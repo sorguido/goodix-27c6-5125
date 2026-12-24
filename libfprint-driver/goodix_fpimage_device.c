@@ -432,22 +432,36 @@ context_protocol_failure_with_recovery (GoodixDeviceContext           *ctx,
       goodix_device_context_clear_tls_cancel_defer (ctx);
       goodix_device_context_set_poisoned (ctx, local_error);
       revoke_production_recovery (ctx, TRUE);
+      goodix_device_context_set_terminal_fence (ctx);
       if (!ctx->login_close_pending && ctx->deactivation_pending)
         {
           ctx->backend_vtable->disarm (ctx, ctx->backend_user_data);
           ctx->generation = 0;
         }
-      goodix_device_context_set_terminal_fence (ctx);
-      if (ctx->login_close_pending &&
-          goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
+      if (ctx->login_close_pending)
         {
-          ctx->login_close_pending = FALSE;
-          g_idle_add_full (G_PRIORITY_DEFAULT, login_close_idle,
-                           g_object_ref (ctx->device), g_object_unref);
+          ctx->activation_cancel_pending = FALSE;
+          if (goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
+            {
+              ctx->login_close_pending = FALSE;
+              g_idle_add_full (G_PRIORITY_DEFAULT, login_close_idle,
+                               g_object_ref (ctx->device), g_object_unref);
+            }
         }
-      else if (ctx->deactivation_pending && !ctx->deactivation_held &&
-               goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
-        goodix_device_context_complete_deactivation (ctx);
+      else if (ctx->deactivation_pending)
+        {
+          ctx->activation_cancel_pending = FALSE;
+          if (!ctx->deactivation_held &&
+              goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
+            goodix_device_context_complete_deactivation (ctx);
+        }
+      else if (ctx->activation_cancel_pending)
+        {
+          ctx->activation_cancel_pending = FALSE;
+          emit_terminal (ctx, g_error_new_literal (
+            G_IO_ERROR, G_IO_ERROR_CANCELLED,
+            "Goodix activation cancelled during TLS handshake"));
+        }
       return;
     }
   goodix_device_context_set_poisoned (ctx, local_error);
@@ -2427,6 +2441,10 @@ static void
 goodix_device_context_finish_deferred_tls_cancel (GoodixDeviceContext *ctx,
                                                   gboolean             timed_out)
 {
+  /* The deferral is armed only with a pending completion owner; finishing
+   * without one would silently drop the fence. */
+  g_return_if_fail (ctx->login_close_pending || ctx->deactivation_pending ||
+                    ctx->activation_cancel_pending);
   goodix_device_context_clear_tls_cancel_defer (ctx);
   if (timed_out)
     {
@@ -2456,9 +2474,10 @@ goodix_device_context_finish_deferred_tls_cancel (GoodixDeviceContext *ctx,
   else if (ctx->deactivation_pending)
     {
       ctx->activation_cancel_pending = FALSE;
+      /* Same fence -> disarm -> generation order as deactivate(). */
+      goodix_device_context_set_terminal_fence (ctx);
       ctx->backend_vtable->disarm (ctx, ctx->backend_user_data);
       ctx->generation = 0;
-      goodix_device_context_set_terminal_fence (ctx);
       if (ctx->deactivation_pending && !ctx->deactivation_held &&
           goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
         goodix_device_context_complete_deactivation (ctx);
@@ -2492,7 +2511,10 @@ goodix_device_context_arm_deferred_tls_cancel (GoodixDeviceContext *ctx)
   guint timeout_ms = ctx->tls_cancel_defer_timeout_ms != 0u ?
     ctx->tls_cancel_defer_timeout_ms : GOODIX_TLS_CANCEL_DEFER_TIMEOUT_MS;
 
-  goodix_device_context_clear_tls_cancel_defer (ctx);
+  /* One watchdog per deferred wait: repeated callers must not extend the
+   * declared bound (unreachable on stock paths, kept as an invariant). */
+  if (ctx->tls_cancel_defer_pending)
+    return;
   ctx->tls_cancel_defer_pending = TRUE;
   ctx->tls_cancel_defer_deadline =
     g_timeout_add_full (G_PRIORITY_DEFAULT, timeout_ms,
@@ -4493,6 +4515,9 @@ goodix_device_context_start_secure_session (
     context_secure_terminal, ctx, audit, tls_audit, error);
   if (ctx->secure_session == NULL)
     return FALSE;
+  /* Registered even without post_tls_lifecycle: the STOP callback also
+   * promotes pairing/retry-TLS state and completes a deferred mid-TLS
+   * cancellation, which must run for secure-only sessions as well. */
   goodix_secure_session_set_phase_callback (ctx->secure_session,
                                             context_secure_phase, ctx);
   if (!goodix_secure_session_start (ctx->secure_session, error) ||
