@@ -2443,6 +2443,7 @@ goodix_device_context_finish_deferred_tls_cancel (GoodixDeviceContext *ctx,
 
   if (ctx->login_close_pending)
     {
+      ctx->activation_cancel_pending = FALSE;
       goodix_device_context_set_terminal_fence (ctx);
       if (ctx->login_close_pending &&
           goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
@@ -2454,12 +2455,23 @@ goodix_device_context_finish_deferred_tls_cancel (GoodixDeviceContext *ctx,
     }
   else if (ctx->deactivation_pending)
     {
+      ctx->activation_cancel_pending = FALSE;
       ctx->backend_vtable->disarm (ctx, ctx->backend_user_data);
       ctx->generation = 0;
       goodix_device_context_set_terminal_fence (ctx);
       if (ctx->deactivation_pending && !ctx->deactivation_held &&
           goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
         goodix_device_context_complete_deactivation (ctx);
+    }
+  else if (ctx->activation_cancel_pending)
+    {
+      /* Guard-only completion (no framework deactivate/close pending):
+       * route through the ordinary terminal so the client sees the
+       * cancellation and the epoch stays fail-closed. */
+      ctx->activation_cancel_pending = FALSE;
+      emit_terminal (ctx, g_error_new_literal (
+        G_IO_ERROR, G_IO_ERROR_CANCELLED,
+        "Goodix activation cancelled during TLS handshake"));
     }
 }
 
@@ -2618,6 +2630,22 @@ on_activation_cancellable_cancelled (GCancellable *cancellable,
       ctx->activation_completed)
     return;
 
+  /* Unreachable on stock paths: production TLS runs under ACTIVE with this
+   * handler already disconnected, and login prepare connects no handler.
+   * If a future refactor reopens this window, never abandon the handshake:
+   * fail closed through the shared mid-TLS deferral instead. */
+  if (!ctx->terminal_fence && !ctx->poisoned &&
+      goodix_secure_session_is_tls_in_flight (ctx->secure_session))
+    {
+      g_critical ("GOODIX_TLS_CANCEL_GUARD event=activation-cancel "
+                  "unexpected mid-TLS; deferring fence");
+      ctx->cancel_handler_id = 0;
+      ctx->activation_cancel_pending = TRUE;
+      revoke_production_recovery (ctx, TRUE);
+      goodix_device_context_arm_deferred_tls_cancel (ctx);
+      return;
+    }
+
   /* Do not complete the libfprint action from inside the cancellable
    * dispatch.  clear_device_cancel_action() disconnects both the internal
    * and external cancellables; doing that synchronously here can deadlock
@@ -2755,6 +2783,13 @@ goodix_fpimage_device_img_close (FpImageDevice *dev)
 
   ctx->activation_cancel_pending = FALSE;
   goodix_device_context_clear_tls_cancel_defer (ctx);
+  /* Unreachable on stock paths: libfprint rejects close while an action is
+   * running (production TLS always runs inside an action) and login prepare
+   * takes the login branch above. Log if a future path violates this, then
+   * keep the existing immediate teardown: close destroys the context. */
+  if (goodix_secure_session_is_tls_in_flight (ctx->secure_session))
+    g_critical ("GOODIX_TLS_CANCEL_GUARD event=img-close-non-login "
+                "unexpected mid-TLS; fencing immediately");
   goodix_device_context_set_terminal_fence (ctx);
   goodix_device_context_set_state (ctx,
                                    GOODIX_DEVICE_CONTEXT_STATE_CLOSING);
@@ -4821,6 +4856,18 @@ goodix_device_context_test_arm_login_deadline (GoodixDeviceContext *ctx)
   ctx->login_deadline_tls_extended = FALSE;
   ctx->login_deadline = g_timeout_add (ctx->login_deadline_timeout_ms,
                                        login_deadline, ctx);
+}
+
+/* Forces the unreachable ACTIVATING+mid-TLS window and dispatches the
+ * activation-cancel handler directly, to verify the C10 guardrail. */
+void
+goodix_device_context_test_invoke_activation_cancel (GoodixDeviceContext *ctx)
+{
+  g_return_if_fail (ctx != NULL);
+  goodix_device_context_set_state (ctx,
+                                   GOODIX_DEVICE_CONTEXT_STATE_ACTIVATING);
+  ctx->activation_completed = FALSE;
+  on_activation_cancellable_cancelled (ctx->activation_cancellable, ctx);
 }
 #endif
 

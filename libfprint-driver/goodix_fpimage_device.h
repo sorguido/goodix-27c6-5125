@@ -367,6 +367,8 @@ void goodix_device_context_test_set_login_deadline_ms (
   GoodixDeviceContext *ctx,
   guint                timeout_ms);
 void goodix_device_context_test_arm_login_deadline (GoodixDeviceContext *ctx);
+void goodix_device_context_test_invoke_activation_cancel (
+  GoodixDeviceContext *ctx);
 #endif
 /* Shared production completion; tests may also drive it explicitly. */
 void goodix_device_context_complete_deactivation (GoodixDeviceContext *ctx);
