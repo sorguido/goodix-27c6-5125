@@ -432,16 +432,15 @@ context_protocol_failure_with_recovery (GoodixDeviceContext           *ctx,
       goodix_device_context_clear_tls_cancel_defer (ctx);
       goodix_device_context_set_poisoned (ctx, local_error);
       revoke_production_recovery (ctx, TRUE);
-      goodix_device_context_set_terminal_fence (ctx);
-      if (!ctx->login_close_pending && ctx->deactivation_pending)
-        {
-          ctx->backend_vtable->disarm (ctx, ctx->backend_user_data);
-          ctx->generation = 0;
-        }
+      /* Decide the completion owner before fencing: with synchronous host
+       * seams the fence's backend cancel can itself drain and complete the
+       * pending deactivation/close, consuming its flag. */
       if (ctx->login_close_pending)
         {
           ctx->activation_cancel_pending = FALSE;
-          if (goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
+          goodix_device_context_set_terminal_fence (ctx);
+          if (ctx->login_close_pending &&
+              goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
             {
               ctx->login_close_pending = FALSE;
               g_idle_add_full (G_PRIORITY_DEFAULT, login_close_idle,
@@ -451,7 +450,11 @@ context_protocol_failure_with_recovery (GoodixDeviceContext           *ctx,
       else if (ctx->deactivation_pending)
         {
           ctx->activation_cancel_pending = FALSE;
-          if (!ctx->deactivation_held &&
+          /* Same fence -> disarm -> generation order as deactivate(). */
+          goodix_device_context_set_terminal_fence (ctx);
+          ctx->backend_vtable->disarm (ctx, ctx->backend_user_data);
+          ctx->generation = 0;
+          if (ctx->deactivation_pending && !ctx->deactivation_held &&
               goodix_fpi_usb_backend_is_drained (ctx->fpi_usb_backend))
             goodix_device_context_complete_deactivation (ctx);
         }
@@ -461,6 +464,14 @@ context_protocol_failure_with_recovery (GoodixDeviceContext           *ctx,
           emit_terminal (ctx, g_error_new_literal (
             G_IO_ERROR, G_IO_ERROR_CANCELLED,
             "Goodix activation cancelled during TLS handshake"));
+        }
+      else
+        {
+          /* Broken owner invariant: still complete any running action so
+           * it cannot hang; emit_terminal fences and poisons fail-closed. */
+          g_critical ("GOODIX_TLS_CANCEL_GUARD event=error-without-owner; "
+                      "completing fail-closed");
+          emit_terminal (ctx, g_error_copy (local_error));
         }
       return;
     }
@@ -2441,10 +2452,20 @@ static void
 goodix_device_context_finish_deferred_tls_cancel (GoodixDeviceContext *ctx,
                                                   gboolean             timed_out)
 {
-  /* The deferral is armed only with a pending completion owner; finishing
-   * without one would silently drop the fence. */
-  g_return_if_fail (ctx->login_close_pending || ctx->deactivation_pending ||
-                    ctx->activation_cancel_pending);
+  /* The deferral is armed only with a pending completion owner. If that
+   * invariant ever breaks, fail closed instead of leaving a pending defer
+   * (and possibly a fired watchdog) behind without a fence. */
+  if (!ctx->login_close_pending && !ctx->deactivation_pending &&
+      !ctx->activation_cancel_pending)
+    {
+      g_critical ("GOODIX_TLS_CANCEL_GUARD event=finish-without-owner; "
+                  "fencing fail-closed");
+      goodix_device_context_clear_tls_cancel_defer (ctx);
+      revoke_production_recovery (ctx, TRUE);
+      goodix_device_context_set_poisoned (ctx, NULL);
+      goodix_device_context_set_terminal_fence (ctx);
+      return;
+    }
   goodix_device_context_clear_tls_cancel_defer (ctx);
   if (timed_out)
     {
@@ -4866,6 +4887,16 @@ goodix_device_context_test_set_login_deadline_ms (GoodixDeviceContext *ctx,
 {
   g_return_if_fail (ctx != NULL);
   ctx->login_deadline_timeout_ms = timeout_ms;
+  if (timeout_ms == 0u)
+    g_clear_handle_id (&ctx->login_deadline, g_source_remove);
+}
+
+gboolean
+goodix_device_context_test_login_deadline_was_extended (
+  GoodixDeviceContext *ctx)
+{
+  g_return_val_if_fail (ctx != NULL, FALSE);
+  return ctx->login_deadline_tls_extended;
 }
 
 /* Arms the login-prepare deadline timer on a context whose TLS handshake is
@@ -4884,15 +4915,37 @@ goodix_device_context_test_arm_login_deadline (GoodixDeviceContext *ctx)
 }
 
 /* Forces the unreachable ACTIVATING+mid-TLS window and dispatches the
- * activation-cancel handler directly, to verify the C10 guardrail. */
+ * activation-cancel handler directly, to verify the C10 guardrail. The real
+ * context state is restored afterwards: the forced ACTIVATING models only
+ * the handler's dispatch precondition, while later completion paths must
+ * see the framework-consistent state (host libfprint stays post-activation,
+ * so a guard-only completion runs through session_error, not
+ * activate_complete). */
 void
 goodix_device_context_test_invoke_activation_cancel (GoodixDeviceContext *ctx)
 {
+  GoodixDeviceContextState prev_state;
+
   g_return_if_fail (ctx != NULL);
+  prev_state = ctx->state;
   goodix_device_context_set_state (ctx,
                                    GOODIX_DEVICE_CONTEXT_STATE_ACTIVATING);
   ctx->activation_completed = FALSE;
   on_activation_cancellable_cancelled (ctx->activation_cancellable, ctx);
+  if (ctx->state == GOODIX_DEVICE_CONTEXT_STATE_ACTIVATING)
+    goodix_device_context_set_state (ctx, prev_state);
+}
+
+/* Breaks the pending-owner invariant of an armed deferral, to verify the
+ * defensive fail-closed branches (unreachable on stock paths). */
+void
+goodix_device_context_test_break_tls_defer_owner (GoodixDeviceContext *ctx)
+{
+  g_return_if_fail (ctx != NULL);
+  ctx->tls_cancel_defer_pending = TRUE;
+  ctx->login_close_pending = FALSE;
+  ctx->deactivation_pending = FALSE;
+  ctx->activation_cancel_pending = FALSE;
 }
 #endif
 

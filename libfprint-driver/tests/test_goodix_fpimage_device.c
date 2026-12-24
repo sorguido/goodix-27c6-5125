@@ -5784,18 +5784,21 @@ test_login_deadline_mid_tls_extension (void)
     mid_tls_cancel_send_client_hello (f, &seam, &client);
     goodix_device_context_test_set_login_deadline_ms (f->ctx, 40u);
     goodix_device_context_test_set_tls_cancel_defer_timeout_ms (f->ctx,
-                                                                2000u);
+                                                                5000u);
     goodix_device_context_test_arm_login_deadline (f->ctx);
 
     g_test_expect_message (NULL, G_LOG_LEVEL_MESSAGE,
                            "GOODIX_LOGIN_DEADLINE_TLS_EXTEND timeout_ms=*");
-    spin_deadline = g_get_monotonic_time () + 150000;
-    while (g_get_monotonic_time () < spin_deadline)
+    spin_deadline = g_get_monotonic_time () + 2000000;
+    while (!goodix_device_context_test_login_deadline_was_extended (f->ctx) &&
+           g_get_monotonic_time () < spin_deadline)
       {
         g_main_context_iteration (NULL, FALSE);
         g_usleep (1000);
       }
     g_test_assert_expected_messages ();
+    g_assert_true (
+      goodix_device_context_test_login_deadline_was_extended (f->ctx));
     g_assert_false (goodix_device_context_get_terminal_fence (f->ctx));
     g_assert_false (goodix_device_context_get_poisoned (f->ctx));
     g_assert_true (goodix_secure_session_is_tls_in_flight (
@@ -5810,7 +5813,9 @@ test_login_deadline_mid_tls_extension (void)
     goodix_device_context_get_production_enrollment_audit (f->ctx, &audit);
     g_assert_cmpuint (audit.tls.handshake_count, ==, 1u);
 
-    /* Handshake done: an ordinary cancel now fences immediately. */
+    /* Handshake done: disarm the extended deadline (a slow host must not
+     * fire a post-STOP deadline) and cancel; the fence is immediate. */
+    goodix_device_context_test_set_login_deadline_ms (f->ctx, 0u);
     g_cancellable_cancel (c);
     mid_tls_cancel_wait_deactivating (f);
     g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
@@ -5843,7 +5848,7 @@ test_login_deadline_mid_tls_extension (void)
 
     g_test_expect_message (NULL, G_LOG_LEVEL_MESSAGE,
                            "GOODIX_LOGIN_DEADLINE_TLS_EXTEND timeout_ms=*");
-    spin_deadline = g_get_monotonic_time () + 1000000;
+    spin_deadline = g_get_monotonic_time () + 2000000;
     while (!goodix_device_context_get_terminal_fence (f->ctx) &&
            g_get_monotonic_time () < spin_deadline)
       {
@@ -6021,6 +6026,161 @@ test_mid_tls_guard_and_resume_fail_closed (void)
     pairing_graph_client_clear (&client);
     g_assert_false (f->success);
     g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error (&f->error);
+    mid_tls_cancel_assert_reopen_denied (f, &seam);
+    fixture_close (f);
+  }
+
+  /* 4. Guard-only clean completion: the forced activation-cancel guard
+   * defers WITHOUT any framework cancel; at handshake STOP the guard-only
+   * branch of finish_deferred_tls_cancel completes the running action via
+   * emit_terminal (host libfprint is post-activation, so completion runs
+   * through session_error + framework deactivate; the literal
+   * activate_complete path needs a framework ACTIVATING state that cannot
+   * coexist with mid-TLS in the host harness). No D4, client CANCELLED,
+   * fail-closed recovery, no hang. */
+  fixture_open (f);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, pairing_graph_submit_seam, &seam);
+  {
+    g_autoptr(GCancellable) c = g_cancellable_new ();
+    PairingGraphTlsClient client;
+
+    pairing_graph_start_identify (f, &seam, c);
+    pairing_graph_run_preflight (f, &seam);
+    mid_tls_cancel_drive_to_d1_submitted (f, &seam);
+    pairing_graph_client_init (&client, &seam);
+    mid_tls_cancel_send_client_hello (f, &seam, &client);
+
+    g_test_expect_message (NULL, G_LOG_LEVEL_CRITICAL,
+                           "GOODIX_TLS_CANCEL_GUARD event=activation-cancel*");
+    goodix_device_context_test_invoke_activation_cancel (f->ctx);
+    g_test_assert_expected_messages ();
+    g_assert_false (goodix_device_context_get_terminal_fence (f->ctx));
+    g_assert_false (g_cancellable_is_cancelled (c));
+
+    g_assert_true (pairing_graph_pump_tls (f, &seam, &client));
+    pairing_graph_client_clear (&client);
+    g_assert_cmpint (goodix_secure_session_get_phase (
+                       goodix_device_context_get_secure_session (f->ctx)),
+                     ==, GOODIX_SECURE_PHASE_STOP);
+    g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
+    mid_tls_cancel_drain (f, &seam);
+    g_assert_false (f->success);
+    g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error (&f->error);
+    g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+    goodix_device_context_get_production_enrollment_audit (f->ctx, &audit);
+    g_assert_cmpuint (audit.tls.handshake_count, ==, 1u);
+    g_assert_cmpuint (audit.post_tls.d4_count, ==, 0u);
+    mid_tls_cancel_assert_reopen_denied (f, &seam);
+    fixture_close (f);
+  }
+
+  /* 5. Guard-only with a protocol error during the deferral: the deferred
+   * error branch owns the guard-only completion, the action never hangs,
+   * the client keeps CANCELLED and same-Claim reopen is denied. */
+  fixture_open (f);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, pairing_graph_submit_seam, &seam);
+  {
+    g_autoptr(GCancellable) c = g_cancellable_new ();
+    PairingGraphTlsClient client;
+    static const guint8 bad_b0[] = { 0xb0u, 0x05u, 0x00u, 0x00u,
+                                     0x00u, 0x00u, 0x00u, 0x00u, 0x00u };
+
+    goodix_device_context_test_set_tls_cancel_defer_timeout_ms (f->ctx,
+                                                                2000u);
+    pairing_graph_start_identify (f, &seam, c);
+    pairing_graph_run_preflight (f, &seam);
+    mid_tls_cancel_drive_to_d1_submitted (f, &seam);
+    pairing_graph_client_init (&client, &seam);
+    mid_tls_cancel_send_client_hello (f, &seam, &client);
+
+    g_test_expect_message (NULL, G_LOG_LEVEL_CRITICAL,
+                           "GOODIX_TLS_CANCEL_GUARD event=activation-cancel*");
+    goodix_device_context_test_invoke_activation_cancel (f->ctx);
+    g_test_assert_expected_messages ();
+    g_assert_false (goodix_device_context_get_terminal_fence (f->ctx));
+    goodix_device_context_complete_receive (
+      f->ctx, seam.generation, bad_b0, sizeof bad_b0, NULL);
+    g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
+    g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+    mid_tls_cancel_drain (f, &seam);
+    pairing_graph_client_clear (&client);
+    g_assert_false (f->success);
+    g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error (&f->error);
+    mid_tls_cancel_assert_reopen_denied (f, &seam);
+    fixture_close (f);
+  }
+
+  /* 6. Broken pending-owner invariant at STOP: finish_deferred_tls_cancel
+   * fails closed (critical log, defer cleared, poison + fence) instead of
+   * silently dropping the fence; the subsequent framework cancel still
+   * completes the action without hanging. */
+  fixture_open (f);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, pairing_graph_submit_seam, &seam);
+  {
+    g_autoptr(GCancellable) c = g_cancellable_new ();
+    PairingGraphTlsClient client;
+
+    pairing_graph_start_identify (f, &seam, c);
+    pairing_graph_run_preflight (f, &seam);
+    mid_tls_cancel_drive_to_d1_submitted (f, &seam);
+    pairing_graph_client_init (&client, &seam);
+    mid_tls_cancel_send_client_hello (f, &seam, &client);
+
+    goodix_device_context_test_break_tls_defer_owner (f->ctx);
+    g_test_expect_message (NULL, G_LOG_LEVEL_CRITICAL,
+                           "GOODIX_TLS_CANCEL_GUARD event=finish-without-owner*");
+    g_assert_true (pairing_graph_pump_tls (f, &seam, &client));
+    g_test_assert_expected_messages ();
+    pairing_graph_client_clear (&client);
+    g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
+    g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+
+    g_cancellable_cancel (c);
+    mid_tls_cancel_wait_deactivating (f);
+    mid_tls_cancel_drain (f, &seam);
+    g_assert_false (f->success);
+    g_assert_error (f->error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error (&f->error);
+    mid_tls_cancel_assert_reopen_denied (f, &seam);
+    fixture_close (f);
+  }
+
+  /* 7. Broken pending-owner invariant with a protocol error during the
+   * deferral: the deferred error branch completes the running action
+   * fail-closed (no hung action) and denies same-Claim reopen. */
+  fixture_open (f);
+  goodix_device_context_set_async_usb_submit_seam (
+    f->ctx, pairing_graph_submit_seam, &seam);
+  {
+    g_autoptr(GCancellable) c = g_cancellable_new ();
+    PairingGraphTlsClient client;
+    static const guint8 bad_b0[] = { 0xb0u, 0x05u, 0x00u, 0x00u,
+                                     0x00u, 0x00u, 0x00u, 0x00u, 0x00u };
+
+    pairing_graph_start_identify (f, &seam, c);
+    pairing_graph_run_preflight (f, &seam);
+    mid_tls_cancel_drive_to_d1_submitted (f, &seam);
+    pairing_graph_client_init (&client, &seam);
+    mid_tls_cancel_send_client_hello (f, &seam, &client);
+
+    goodix_device_context_test_break_tls_defer_owner (f->ctx);
+    g_test_expect_message (NULL, G_LOG_LEVEL_CRITICAL,
+                           "GOODIX_TLS_CANCEL_GUARD event=error-without-owner*");
+    goodix_device_context_complete_receive (
+      f->ctx, seam.generation, bad_b0, sizeof bad_b0, NULL);
+    g_test_assert_expected_messages ();
+    g_assert_true (goodix_device_context_get_terminal_fence (f->ctx));
+    g_assert_true (goodix_device_context_get_poisoned (f->ctx));
+    mid_tls_cancel_drain (f, &seam);
+    pairing_graph_client_clear (&client);
+    g_assert_false (f->success);
+    g_assert_nonnull (f->error);
     g_clear_error (&f->error);
     mid_tls_cancel_assert_reopen_denied (f, &seam);
     fixture_close (f);

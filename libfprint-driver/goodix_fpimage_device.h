@@ -367,7 +367,11 @@ void goodix_device_context_test_set_login_deadline_ms (
   GoodixDeviceContext *ctx,
   guint                timeout_ms);
 void goodix_device_context_test_arm_login_deadline (GoodixDeviceContext *ctx);
+gboolean goodix_device_context_test_login_deadline_was_extended (
+  GoodixDeviceContext *ctx);
 void goodix_device_context_test_invoke_activation_cancel (
+  GoodixDeviceContext *ctx);
+void goodix_device_context_test_break_tls_defer_owner (
   GoodixDeviceContext *ctx);
 #endif
 /* Shared production completion; tests may also drive it explicitly. */
