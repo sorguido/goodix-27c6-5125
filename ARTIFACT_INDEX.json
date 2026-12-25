@@ -25,6 +25,19 @@
       "production/source-files.sha256",
       "production/host-test-only-symbols.txt",
       "TECHNICAL_MANUAL.md#73-cancellation"
+    ],
+    "RELEASE_3_0_3_DRAFT": [
+      "VERSION",
+      "docs/VALIDATION_3.0.3.md",
+      "packaging/rpm/README.md",
+      "packaging/rpm/build.py",
+      "packaging/rpm/verify_release.py",
+      "development/rpm/builds/3.0.3-2.fc44/result.json",
+      "development/rpm/builds/3.0.3-2.fc44/build.log",
+      "development/rpm/builds/3.0.3-2.fc44/checks/",
+      "development/rpm/builds/3.0.3-2.fc44/notes.md",
+      "development/rpm/builds/3.0.3-2.fc44/release-candidate.json",
+      "development/rpm/builds/3.0.3-2.fc44/downloaded"
     ]
   },
   "historical_phase_routes": {
